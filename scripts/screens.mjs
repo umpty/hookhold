@@ -130,6 +130,7 @@ await setup.check(`#pick-${uid}`);
 await send(hooks, "one more", github("one more"));
 await until("a seventh request", async () => (await rows(setup)) === 7);
 expect("a tick survives new requests", await setup.isChecked(`#pick-${uid}`));
+await setup.selectOption("#target", { label: "Deploy" });
 await setup.click("#replay-selected");
 await setup.goto(`${base}/requests/${uid}`);
 await until("the replay", async () => (await rows(setup)) === 3 && !(await setup.locator("#deliveries").textContent()).includes("None"));
