@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +35,7 @@ const (
 	phrase   = "a quiet lamp in june"
 	windows  = "windows"
 	serving  = "serve"
+	waiting  = "listen"
 	changing = "password"
 	dataFlag = "--data"
 	portFlag = "--listen"
@@ -70,18 +72,18 @@ func TestAnswersArguments(t *testing.T) {
 		{name: "argument too many", arguments: []string{serving, "x"}, code: 2, stderr: "usage: hookhold serve"},
 		{name: "bad setting", arguments: []string{serving, "--rate", "0"}, code: 2, stderr: `--rate "0" is out of range`},
 		{name: "bad variable", arguments: []string{serving}, environment: []string{"HOOKHOLD_KEEP=x"}, code: 2, stderr: `--keep "x" needs a time`},
-		{name: "listen without a server", arguments: []string{"listen", program}, code: 2, stderr: "needs the address of the server"},
-		{name: "listen without a target", arguments: []string{"listen"}, code: 2, stderr: "usage: hookhold listen <address>"},
-		{name: "listen to nothing", arguments: []string{"listen", "localhost:3000"}, code: 2, stderr: "needs an address"},
+		{name: "listen without a server", arguments: []string{waiting, program}, code: 2, stderr: "needs the address of the server"},
+		{name: "listen without a target", arguments: []string{waiting}, code: 2, stderr: "usage: hookhold listen <address>"},
+		{name: "listen to nothing", arguments: []string{waiting, "localhost:3000"}, code: 2, stderr: "needs an address"},
 		{
-			name: "listen without a token", arguments: []string{"listen", program}, environment: []string{"HOOKHOLD_SERVER=https://x.example"},
+			name: "listen without a token", arguments: []string{waiting, program}, environment: []string{"HOOKHOLD_SERVER=https://x.example"},
 			code: 2, stderr: "needs a token",
 		},
 		{
-			name: "listen in the open", arguments: []string{"listen", program, "--server", "http://x.example"},
+			name: "listen in the open", arguments: []string{waiting, program, "--server", "http://x.example"},
 			environment: []string{"HOOKHOLD_TOKEN=x"}, code: 2, stderr: "over plain HTTP",
 		},
-		{name: "no token file", arguments: []string{"listen", program, "--server", "https://x.example", "--token-file", "/nothing"}, code: 1, stderr: "token:"},
+		{name: "no token file", arguments: []string{waiting, program, "--server", "https://x.example", "--token-file", "/nothing"}, code: 1, stderr: "token:"},
 		{name: "password of nobody", arguments: []string{changing}, code: 2, stderr: "needs a password"},
 		{name: "backup of nothing", arguments: []string{"backup", "x", dataFlag, t.TempDir()}, code: 1, stderr: "there is no data in this directory"},
 		{name: "backup to nowhere", arguments: []string{"backup"}, code: 2, stderr: "usage: hookhold backup <file>"},
@@ -380,7 +382,15 @@ func (l *ledger) add(uid, body string) int {
 func TestLosesNothingWhenItIsKilled(t *testing.T) {
 	t.Parallel()
 
-	const rounds, senders = 8, 12
+	const senders = 12
+
+	rounds := 8
+	if text := os.Getenv("HOOKHOLD_KILLS"); text != "" {
+		number, err := strconv.Atoi(text)
+		check(t, err)
+
+		rounds = number
+	}
 
 	coverage.Lock()
 	defer coverage.Unlock()
