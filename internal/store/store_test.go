@@ -443,11 +443,11 @@ func TestDeliversInOrder(t *testing.T) {
 
 	fixture.finish(t, held[0], store.Waiting, time.Minute)
 
-	due, next, err := fixture.Due(t.Context(), &strict, 10)
+	pending, next, err := fixture.Due(t.Context(), &strict, 10)
 	assert.OK(t, err)
 
-	if len(due) != 0 || !next.Equal(fixture.clock.Now().Add(time.Minute)) {
-		t.Errorf("due = %v, next %v: a failing one has to hold the others", due, next)
+	if len(pending) != 0 || !next.Equal(fixture.clock.Now().Add(time.Minute)) {
+		t.Errorf("due = %v, next %v: a failing one has to hold the others", pending, next)
 	}
 
 	fixture.clock.Move(time.Minute)
