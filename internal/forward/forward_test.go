@@ -262,7 +262,8 @@ func TestStaysOutOfTheInternalNetwork(t *testing.T) {
 		app.URL:                            inside,
 		"http://localhost" + port:          inside,
 		"http://[::ffff:127.0.0.1]" + port: inside,
-		"http://0.0.0.0" + port:            never,
+		// Windows turns this one into the loopback address.
+		"http://0.0.0.0" + port: "this address is",
 	} {
 		fixture.target(t, address, outside, func(target *store.Target) { target.Name = want })
 	}
