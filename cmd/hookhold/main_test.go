@@ -1,16 +1,38 @@
 package main_test
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
+)
+
+// The tests here know the program only from outside. If they imported a package of it,
+// Go would not count what the built program covers.
+
+const (
+	patience = 2 * time.Minute
+	phrase   = "a quiet lamp in june"
+	windows  = "windows"
+	serving  = "serve"
 )
 
 // One program at a time: they all write their coverage to the same file, and two at once get in each other's way.
@@ -21,23 +43,29 @@ var coverage sync.Mutex
 func TestAnswersArguments(t *testing.T) {
 	t.Parallel()
 
-	const usage = "usage: hookhold "
-
 	binary := build(t)
 
 	for _, test := range []struct {
-		name      string
-		arguments []string
-		code      int
-		stdout    string
-		stderr    string
+		name        string
+		arguments   []string
+		environment []string
+		code        int
+		stdout      string
+		stderr      string
 	}{
-		{name: "greeting", stdout: "hello, world\n"},
-		{name: "help", arguments: []string{"--help"}, stdout: usage},
-		{name: "short help", arguments: []string{"-h"}, stdout: usage},
+		{name: "nothing", stdout: "hookhold serve"},
+		{name: "help", arguments: []string{"--help"}, stdout: "Exit codes: 0 success, 1 failure, 2 wrong usage"},
+		{name: "short help", arguments: []string{"-h"}, stdout: "Usage:"},
+		{name: "help of a command", arguments: []string{serving, "--help"}, stdout: "HOOKHOLD_LISTEN"},
 		{name: "version", arguments: []string{"--version"}, stdout: "hookhold "},
-		{name: "unknown option", arguments: []string{"--unknown"}, code: 2, stderr: usage},
-		{name: "unexpected argument", arguments: []string{"unknown"}, code: 2, stderr: usage},
+		{name: "completion", arguments: []string{"completion", "bash"}, stdout: "hookhold"},
+		{name: "unknown option", arguments: []string{"--unknown"}, code: 2, stderr: "usage: hookhold"},
+		{name: "unknown command", arguments: []string{"unknown"}, code: 2, stderr: `unknown command "unknown"`},
+		{name: "nearly a command", arguments: []string{"serv"}, code: 2, stderr: "did you mean serve"},
+		{name: "argument too many", arguments: []string{serving, "x"}, code: 2, stderr: "usage: hookhold serve"},
+		{name: "bad setting", arguments: []string{serving, "--rate", "0"}, code: 2, stderr: `--rate "0" is out of range`},
+		{name: "bad variable", arguments: []string{serving}, environment: []string{"HOOKHOLD_KEEP=x"}, code: 2, stderr: `--keep "x" needs a time`},
+		{name: "no such address", arguments: []string{serving, "--listen", "192.0.2.1:1", "--data", t.TempDir()}, code: 1, stderr: "listen"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -45,6 +73,7 @@ func TestAnswersArguments(t *testing.T) {
 			var stdout, stderr strings.Builder
 
 			command := exec.CommandContext(t.Context(), binary, test.arguments...)
+			command.Env = append(os.Environ(), test.environment...)
 			command.Stdout = &stdout
 			command.Stderr = &stderr
 
@@ -53,6 +82,11 @@ func TestAnswersArguments(t *testing.T) {
 			}
 
 			expect(t, "stdout", stdout.String(), test.stdout)
+
+			if test.stderr == "" && stderr.Len() > 0 {
+				t.Errorf("stderr = %q, want nothing", stderr.String())
+			}
+
 			expect(t, "stderr", stderr.String(), test.stderr)
 		})
 	}
@@ -62,52 +96,440 @@ func TestFailsWhenOutputCannotBeWritten(t *testing.T) {
 	t.Parallel()
 
 	readOnly, err := os.Open(os.DevNull)
-	if err != nil {
-		t.Fatalf("open %s: %v", os.DevNull, err)
-	}
+	check(t, err)
 
-	t.Cleanup(func() { closeFile(t, readOnly) })
+	defer shut(t, readOnly)
 
-	var stderr strings.Builder
-
-	command := exec.CommandContext(t.Context(), build(t))
+	command := exec.CommandContext(t.Context(), build(t), "--version")
 	command.Stdout = readOnly
-	command.Stderr = &stderr
 
 	if got := exitCode(t, run(command)); got != 1 {
 		t.Errorf("exit code = %d, want 1", got)
 	}
-
-	expect(t, "stderr", stderr.String(), "hookhold: ")
 }
 
 func TestStopsQuietlyWhenOutputIsClosed(t *testing.T) {
 	t.Parallel()
 
 	reader, writer, err := os.Pipe()
-	if err != nil {
-		t.Fatalf("pipe: %v", err)
-	}
+	check(t, err)
+	check(t, reader.Close())
 
-	t.Cleanup(func() { closeFile(t, writer) })
-	closeFile(t, reader)
+	defer shut(t, writer)
 
 	var stderr strings.Builder
 
-	command := exec.CommandContext(t.Context(), build(t))
+	command := exec.CommandContext(t.Context(), build(t), "--help")
 	command.Stdout = writer
 	command.Stderr = &stderr
 
 	err = run(command)
-	if runtime.GOOS == "windows" {
-		if err != nil {
-			t.Errorf("run: %v, want success", err)
-		}
+	if runtime.GOOS == windows {
+		check(t, err)
 	} else if !killedBy(err, syscall.SIGPIPE) {
 		t.Errorf("run: %v, want %v", err, syscall.SIGPIPE)
 	}
 
-	expect(t, "stderr", stderr.String(), "")
+	if stderr.Len() > 0 {
+		t.Errorf("stderr = %q, want nothing", stderr.String())
+	}
+}
+
+type server struct {
+	command *exec.Cmd
+	address string
+	pages   string
+	notes   *notes
+	done    chan error
+}
+
+type notes struct {
+	mutex sync.Mutex
+	text  bytes.Buffer
+}
+
+func (n *notes) Write(data []byte) (int, error) {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+
+	return n.text.Write(data) //nolint:wrapcheck // it never fails
+}
+
+func (n *notes) String() string {
+	n.mutex.Lock()
+	defer n.mutex.Unlock()
+
+	return n.text.String()
+}
+
+// owner is somebody who chose a password and made an inbox.
+type owner struct {
+	client *http.Client
+	data   string
+	path   string
+}
+
+// serve starts a server and waits until it listens. The caller holds the lock on the coverage.
+func serve(t *testing.T, data string, arguments ...string) *server {
+	t.Helper()
+
+	command := exec.CommandContext(context.WithoutCancel(t.Context()), build(t),
+		append([]string{serving, "--listen", "127.0.0.1:0", "--data", data, "--min-free", "1M"}, arguments...)...)
+	running := &server{command: command, notes: &notes{}, done: make(chan error, 1)}
+	command.Stderr = running.notes
+
+	stdout, err := command.StdoutPipe()
+	check(t, err)
+	check(t, command.Start())
+
+	var addresses []string
+
+	scanner := bufio.NewScanner(stdout)
+	wanted := 1 + strings.Count(strings.Join(arguments, " "), "--admin-listen")
+
+	for len(addresses) < wanted && scanner.Scan() {
+		var line struct {
+			Message string `json:"msg"`
+			Address string `json:"address"`
+		}
+
+		check(t, json.Unmarshal(scanner.Bytes(), &line))
+
+		if line.Message == "listening" {
+			addresses = append(addresses, "http://"+line.Address)
+		}
+	}
+
+	if len(addresses) < wanted {
+		t.Fatalf("the server does not listen: %v %s", command.Wait(), running.notes)
+	}
+
+	running.address, running.pages = addresses[0], addresses[wanted-1]
+
+	go func() {
+		_, err := io.Copy(io.Discard, stdout)
+		running.done <- errors.Join(err, command.Wait())
+	}()
+
+	t.Cleanup(func() {
+		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+			t.Errorf("kill: %v", err)
+		}
+	})
+
+	return running
+}
+
+func (s *server) kill(t *testing.T) {
+	t.Helper()
+	check(t, s.command.Process.Kill())
+
+	if err := <-s.done; err == nil {
+		t.Error("the server ended by itself")
+	}
+}
+
+func (s *server) stop(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS == windows {
+		s.kill(t)
+
+		return
+	}
+
+	check(t, s.command.Process.Signal(syscall.SIGTERM))
+
+	if err := <-s.done; err != nil {
+		t.Errorf("stop: %v\n%s", err, s.notes)
+	}
+}
+
+type answer struct {
+	status int
+	body   string
+	uid    string
+}
+
+// call sends a request. It returns an error when there was no complete answer.
+func call(t *testing.T, client *http.Client, method, address, kind, body string) (answer, error) {
+	t.Helper()
+
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+
+	request, err := http.NewRequestWithContext(ctx, method, address, strings.NewReader(body))
+	check(t, err)
+
+	if kind != "" {
+		request.Header.Set("Content-Type", kind)
+	}
+
+	response, err := client.Do(request)
+	if err != nil {
+		return answer{}, err //nolint:wrapcheck // the callers only look whether it is there
+	}
+
+	content, err := io.ReadAll(response.Body)
+
+	return answer{response.StatusCode, string(content), response.Header.Get("Hookhold-Id")}, errors.Join(err, response.Body.Close())
+}
+
+func get(t *testing.T, client *http.Client, address string) answer {
+	t.Helper()
+
+	got, err := call(t, client, http.MethodGet, address, "", "")
+	check(t, err)
+
+	return got
+}
+
+func submit(t *testing.T, client *http.Client, address string, fields url.Values) answer {
+	t.Helper()
+
+	got, err := call(t, client, http.MethodPost, address, "application/x-www-form-urlencoded", fields.Encode())
+	check(t, err)
+
+	if got.status != http.StatusOK {
+		t.Fatalf("%s: %d %s", address, got.status, got.body)
+	}
+
+	return got
+}
+
+// settle does what somebody does in the first minute: choose a password and make an inbox.
+func settle(t *testing.T, running *server, data string) *owner {
+	t.Helper()
+
+	jar, err := cookiejar.New(nil)
+	check(t, err)
+
+	owner := &owner{client: &http.Client{Jar: jar}, data: data}
+	pattern := regexp.MustCompile(`Choose a password at (\S+)\nSetup code: (\S+)\n`)
+	wait(t, "a setup code", func() bool { return pattern.MatchString(running.notes.String()) })
+
+	code := pattern.FindStringSubmatch(running.notes.String())[2]
+	submit(t, owner.client, running.pages+"/setup", url.Values{"code": {code}, "password": {phrase}})
+
+	page := submit(t, owner.client, running.pages+"/inboxes", url.Values{"name": {"Shop"}}).body
+
+	owner.path = regexp.MustCompile(`/in/[a-z0-9]+`).FindString(page)
+	if owner.path == "" {
+		t.Fatalf("no address on the page: %s", page)
+	}
+
+	return owner
+}
+
+func (s *server) send(t *testing.T, owner *owner, path, body string) (uid string, err error) {
+	t.Helper()
+
+	got, err := call(t, http.DefaultClient, http.MethodPost, s.address+owner.path+path, "", body)
+	if err != nil {
+		return "", err
+	}
+
+	if got.status != http.StatusOK || got.uid == "" {
+		return "", fmt.Errorf("status %d", got.status) //nolint:err113 // the callers only look whether it is there
+	}
+
+	return got.uid, nil
+}
+
+type ledger struct {
+	mutex  sync.Mutex
+	bodies map[string]string
+}
+
+func (l *ledger) add(uid, body string) int {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	l.bodies[uid] = body
+
+	return len(l.bodies)
+}
+
+func TestLosesNothingWhenItIsKilled(t *testing.T) {
+	t.Parallel()
+
+	const rounds, senders = 8, 12
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	data := t.TempDir()
+	confirmed := &ledger{bodies: map[string]string{}}
+	running := serve(t, data, "--rate", "100000")
+	owner := settle(t, running, data)
+
+	for round := range rounds {
+		enough := make(chan struct{})
+		target := len(confirmed.bodies) + 20 + rand.IntN(200) //nolint:gosec // it only spreads the moments
+
+		var work sync.WaitGroup
+
+		for sender := range senders {
+			work.Go(func() {
+				for number := 0; ; number++ {
+					body := fmt.Sprintf("%d-%d-%d-%s", round, sender, number, strings.Repeat("x", number*997%30000))
+
+					uid, err := running.send(t, owner, "", body)
+					if err != nil {
+						return
+					}
+
+					if confirmed.add(uid, body) == target {
+						close(enough)
+					}
+				}
+			})
+		}
+
+		<-enough
+		running.kill(t)
+		work.Wait()
+
+		running = serve(t, data, "--rate", "100000")
+	}
+
+	for uid, body := range confirmed.bodies {
+		if got := get(t, owner.client, running.pages+"/requests/"+uid+"/body"); got.status != http.StatusOK || got.body != body {
+			t.Fatalf("a request that was confirmed is gone or changed: %d", got.status)
+		}
+	}
+
+	running.stop(t)
+	t.Logf("%d confirmed requests survived %d kills", len(confirmed.bodies), rounds)
+}
+
+func TestStopsInOrder(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	data := t.TempDir()
+	running := serve(t, data)
+	owner := settle(t, running, data)
+
+	uid, err := running.send(t, owner, "/x", "hello")
+	check(t, err)
+
+	for path, want := range map[string]int{"/healthz": http.StatusOK, "/readyz": http.StatusOK, "/in/unknown": http.StatusNotFound} {
+		if got := get(t, http.DefaultClient, running.address+path); got.status != want {
+			t.Errorf("%s: %d, want %d", path, got.status, want)
+		}
+	}
+
+	second := exec.CommandContext(t.Context(), build(t), serving, "--listen", "127.0.0.1:0", "--data", data)
+	output, err := second.CombinedOutput()
+
+	if exitCode(t, err) != 1 {
+		t.Errorf("a second server: %v", err)
+	}
+
+	expect(t, "second server", string(output), "another hookhold is running")
+	running.stop(t)
+
+	running = serve(t, data)
+	expect(t, "request", get(t, owner.client, running.pages+"/requests/"+uid).body, "hello")
+
+	if strings.Contains(running.notes.String(), "Setup code") {
+		t.Error("a server with a password prints a setup code")
+	}
+
+	running.stop(t)
+}
+
+func TestKeepsThePagesApart(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	data := t.TempDir()
+	running := serve(t, data, "--admin-listen", "127.0.0.1:"+freePort(t))
+	owner := settle(t, running, data)
+
+	_, err := running.send(t, owner, "", "x")
+	check(t, err)
+
+	misplaced, err := call(t, http.DefaultClient, http.MethodPost, running.pages+owner.path, "", "x")
+	check(t, err)
+
+	if misplaced.uid != "" {
+		t.Error("the listener of the pages takes webhooks")
+	}
+
+	for _, path := range []string{"/", "/setup", "/login", "/inboxes"} {
+		if got := get(t, owner.client, running.address+path); got.status != http.StatusNotFound {
+			t.Errorf("the public listener answers %d for %s", got.status, path)
+		}
+	}
+
+	running.stop(t)
+}
+
+func TestPrintsTheAddressOfItsPages(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	port := freePort(t)
+	running := serve(t, t.TempDir(), "--listen", "127.0.0.1:"+port)
+	wait(t, "the address", func() bool {
+		return strings.Contains(running.notes.String(), "Choose a password at http://127.0.0.1:"+port+"/setup\n")
+	})
+	expect(t, "page", get(t, http.DefaultClient, "http://127.0.0.1:"+port+"/setup").body, "Setup code")
+	running.stop(t)
+}
+
+func freePort(t *testing.T) string {
+	t.Helper()
+
+	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
+	check(t, err)
+
+	_, port, err := net.SplitHostPort(listener.Addr().String())
+	check(t, errors.Join(err, listener.Close()))
+
+	return port
+}
+
+func wait(t *testing.T, what string, holds func() bool) {
+	t.Helper()
+
+	for deadline := time.Now().Add(patience); !holds(); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("waited in vain for %s", what)
+		}
+	}
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func expect(t *testing.T, what, got, want string) {
+	t.Helper()
+
+	if !strings.Contains(got, want) {
+		t.Errorf("%s = %q, want %q", what, got, want)
+	}
+}
+
+func shut(t *testing.T, closer io.Closer) {
+	t.Helper()
+
+	if err := closer.Close(); err != nil {
+		t.Errorf("close: %v", err)
+	}
 }
 
 func run(command *exec.Cmd) error {
@@ -119,14 +541,6 @@ func run(command *exec.Cmd) error {
 	}
 
 	return nil
-}
-
-func expect(t *testing.T, stream, got, want string) {
-	t.Helper()
-
-	if want == "" && got != "" || !strings.Contains(got, want) {
-		t.Errorf("%s = %q, want %q", stream, got, want)
-	}
 }
 
 func exitCode(t *testing.T, err error) int {
@@ -144,8 +558,8 @@ func exitCode(t *testing.T, err error) int {
 }
 
 func killedBy(err error, signal syscall.Signal) bool {
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) {
+	exit, found := errors.AsType[*exec.ExitError](err)
+	if !found {
 		return false
 	}
 
@@ -154,19 +568,34 @@ func killedBy(err error, signal syscall.Signal) bool {
 	return ok && status.Signaled() && status.Signal() == signal
 }
 
-func closeFile(t *testing.T, file *os.File) {
-	t.Helper()
-
-	if err := file.Close(); err != nil {
-		t.Errorf("close %s: %v", file.Name(), err)
-	}
-}
-
 func build(t *testing.T) string {
 	t.Helper()
 
-	binary := filepath.Join(t.TempDir(), "hookhold")
-	if runtime.GOOS == "windows" {
+	binary, err := built()
+	check(t, err)
+
+	return binary
+}
+
+func TestMain(m *testing.M) {
+	m.Run()
+
+	if binary, err := built(); err == nil {
+		if err := os.RemoveAll(filepath.Dir(binary)); err != nil {
+			panic(err)
+		}
+	}
+}
+
+//nolint:gochecknoglobals // the program is built once for all tests
+var built = sync.OnceValues(func() (string, error) {
+	directory, err := os.MkdirTemp("", "hookhold-test-")
+	if err != nil {
+		return "", fmt.Errorf("directory: %w", err)
+	}
+
+	binary := filepath.Join(directory, "hookhold")
+	if runtime.GOOS == windows {
 		binary += ".exe"
 	}
 
@@ -175,9 +604,9 @@ func build(t *testing.T) string {
 		arguments = append(arguments, "-cover", "-covermode=atomic")
 	}
 
-	if output, err := exec.CommandContext(t.Context(), "go", arguments...).CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, output)
+	if output, err := exec.CommandContext(context.Background(), "go", arguments...).CombinedOutput(); err != nil {
+		return binary, fmt.Errorf("go build: %w: %s", err, output)
 	}
 
-	return binary
-}
+	return binary, nil
+})

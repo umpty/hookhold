@@ -6,27 +6,13 @@ Self hosted inbox that keeps every webhook exactly as it came, forwards it with 
 
 Not released yet.
 
-## Install and update
-
-Linux and macOS:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/umpty/install/main/install.sh | sh -s -- hookhold
-```
-
-Windows:
-
-```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/umpty/install/main/install.ps1))) -Name hookhold
-```
-
-Run the same command again to update. With Homebrew: `brew install umpty/tap/hookhold` and `brew upgrade`.
-
 ## Usage
 
 ```sh
-hookhold
+hookhold serve
 ```
+
+It prints an address and a code. Open the address, enter the code and choose a password. Then make an inbox and give its address to the sender. `hookhold serve --help` lists the settings.
 
 ## Development
 

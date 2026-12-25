@@ -1,0 +1,73 @@
+{{define "content"}}
+{{- $filter := .Data.Filter}}
+      <h1>Requests</h1>
+      <form class="filter" method="get" action="/">
+        <div class="field">
+          <label for="inbox">Inbox</label>
+          <select id="inbox" name="inbox">
+            <option value="">All</option>
+            {{- range .Data.Inboxes}}
+            <option value="{{.ID}}"{{if eq .ID $filter.InboxID}} selected{{end}}>{{plain .Name}}</option>
+            {{- end}}
+          </select>
+        </div>
+        <div class="field">
+          <label for="show">State</label>
+          <select id="show" name="show">
+            {{- range .Data.Shows}}
+            <option value="{{.Value}}"{{if eq .Value (print $filter.Show)}} selected{{end}}>{{.Label}}</option>
+            {{- end}}
+          </select>
+        </div>
+        <div class="field">
+          <label for="q">Contains</label>
+          <input id="q" name="q" type="search" maxlength="200" autocomplete="off" spellcheck="false" value="{{$filter.Text}}">
+        </div>
+        <button class="button">Show</button>
+      </form>
+      <section{{if .Data.Live}} data-live{{end}} aria-label="List">
+        {{- if .Data.Full}}
+        <p class="notice error" role="alert">Storage full, webhooks are refused. <a href="/settings">Settings</a></p>
+        {{- end}}
+        {{- if .Data.Page.Requests}}
+        <table>
+          <thead>
+            <tr><th>Received</th><th>Request</th><th>Inbox</th><th class="number">Size</th><th>Signature</th><th>Delivery</th></tr>
+          </thead>
+          <tbody>
+            {{- range .Data.Page.Requests}}
+            <tr>
+              <td class="time">{{template "time" .ReceivedAt}}</td>
+              <td class="long code"><a id="r-{{.UID}}" href="/requests/{{.UID}}"><span class="method">{{plain .Method}}</span> {{with path .Path}}{{template "spans" .}}{{else}}/{{end}}</a></td>
+              <td>{{plain .InboxName}}</td>
+              <td class="short number">{{size .Size}}</td>
+              <td class="short" data-label="Signature">{{template "signature" .Signature}}{{if .Repeats}} <span class="muted">repeat</span>{{end}}</td>
+              <td class="short">
+                {{- if .Failed}}<span class="bad">{{.Failed}} failed</span> {{end}}
+                {{- if .Waiting}}<span class="wait">{{.Waiting}} waiting</span> {{end}}
+                {{- if .Delivered}}<span class="good">{{.Delivered}} delivered</span> {{end}}
+                {{- if .Skipped}}<span class="muted">{{.Skipped}} skipped</span>{{end}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else if .Data.First}}
+        <p>No requests yet.</p>
+        {{- range .Data.Inboxes}}
+        <div class="address">
+          <span>{{plain .Name}}</span>
+          <code class="code" id="address-{{.ID}}">{{$.Public}}/in/{{.Key}}</code>
+          <button class="button" type="button" data-copy="address-{{.ID}}" hidden>Copy</button>
+        </div>
+        {{- end}}
+        {{- else}}
+        <p>{{if .Data.Page.SearchedTo.IsZero}}Nothing found.{{else}}Nothing found so far.{{end}} <a href="/">All requests</a></p>
+        {{- end}}
+        {{- if not .Data.Page.SearchedTo.IsZero}}
+        <p class="muted">Searched back to {{template "time" .Data.Page.SearchedTo}}</p>
+        {{- end}}
+        {{- with .Data.Older}}
+        <div class="actions"><a class="button" href="{{.}}">Older</a></div>
+        {{- end}}
+      </section>
+{{end}}

@@ -1,0 +1,23 @@
+{{define "content"}}
+      <h1>{{.Title}}</h1>
+      <form class="form" method="post" action="/setup">
+        <div class="field">
+          <label for="code">Setup code</label>
+          <input id="code" name="code" autocomplete="off" autocapitalize="characters" spellcheck="false" required autofocus
+            {{- if eq .Data.Field "code"}} aria-invalid="true" aria-describedby="code-error"{{end}}>
+          {{- if eq .Data.Field "code"}}
+          <p class="error" id="code-error" role="alert">{{.Data.Error}}</p>
+          {{- end}}
+        </div>
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="new-password" minlength="15" required aria-describedby="password-rule
+            {{- if eq .Data.Field "password"}} password-error" aria-invalid="true{{end}}">
+          <small id="password-rule">15 characters or more</small>
+          {{- if eq .Data.Field "password"}}
+          <p class="error" id="password-error" role="alert">{{.Data.Error}}</p>
+          {{- end}}
+        </div>
+        <button class="button primary">Save</button>
+      </form>
+{{end}}

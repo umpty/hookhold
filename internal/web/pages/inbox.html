@@ -1,0 +1,74 @@
+{{define "content"}}
+{{- $data := .Data}}
+{{- $new := not .Data.Inbox.ID}}
+      <h1>{{plain .Title}}</h1>
+      {{- if not $new}}
+      <section aria-label="Address">
+        <div class="address">
+          <code class="code" id="address">{{.Public}}/in/{{.Data.Inbox.Key}}</code>
+          <button class="button" type="button" data-copy="address" hidden>Copy</button>
+        </div>
+        <p><a href="/?inbox={{.Data.Inbox.ID}}">Requests</a></p>
+      </section>
+      {{- if .Data.State.Refused}}
+      <section id="refused">
+        <h2>Refused</h2>
+        <table>
+          <thead><tr><th>Reason</th><th class="number">Count</th><th>Last</th></tr></thead>
+          <tbody>
+            {{- range .Data.State.Refused}}
+            <tr><td class="long bad">{{template "reason" .Reason}}</td><td class="short number" data-label="Count">{{.Count}}</td><td class="short">{{template "time" .LastAt}}</td></tr>
+            {{- end}}
+          </tbody>
+        </table>
+        <form method="post" action="/inboxes/{{.Data.Inbox.ID}}/refused"><button class="button">Clear counts</button></form>
+      </section>
+      {{- end}}
+      {{- end}}
+      <section>
+        {{- if not $new}}
+        <h2>Inbox</h2>
+        {{- end}}
+        {{- if .Data.Saved}}
+        <p class="good" role="status">Saved</p>
+        {{- end}}
+        <form class="form" method="post" action="{{if $new}}/inboxes{{else}}/inboxes/{{.Data.Inbox.ID}}{{end}}">
+          <div class="field">
+            <label for="name">Name</label>
+            <input id="name" name="name" maxlength="80" autocomplete="off" required{{if $new}} autofocus{{end}} value="{{.Data.Inbox.Name}}"
+              {{- if eq .Data.Field "name"}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+            {{- if eq .Data.Field "name"}}
+            <p class="error" id="name-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <div class="field">
+            <label for="provider">Signature</label>
+            <select id="provider" name="provider">
+              {{- range .Data.Providers}}
+              <option value="{{.Value}}"{{if eq .Value (print $data.Inbox.Scheme.Provider)}} selected{{end}}>{{.Label}}</option>
+              {{- end}}
+            </select>
+          </div>
+          <div class="field">
+            <label for="secrets">Signing secrets</label>
+            <textarea id="secrets" name="secrets" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" class="code" aria-describedby="secrets-rule
+              {{- if eq .Data.Field "secrets"}} secrets-error" aria-invalid="true{{end}}"></textarea>
+            <small id="secrets-rule">One per line{{if .Data.Known}}. {{.Data.Known}} saved, empty keeps {{if eq .Data.Known 1}}it{{else}}them{{end}}{{end}}</small>
+            {{- if eq .Data.Field "secrets"}}
+            <p class="error" id="secrets-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <div class="field">
+            <label for="endpoint">Endpoint ID</label>
+            <input id="endpoint" name="endpoint" maxlength="200" autocomplete="off" spellcheck="false" value="{{.Data.Inbox.Scheme.Endpoint}}" aria-describedby="endpoint-rule">
+            <small id="endpoint-rule">Only for Standard Webhooks with a public key</small>
+          </div>
+          <div class="actions">
+            <button class="button primary">{{if $new}}Create{{else}}Save{{end}}</button>
+            {{- if not $new}}
+            <a class="button danger" href="/inboxes/{{.Data.Inbox.ID}}/delete">Delete</a>
+            {{- end}}
+          </div>
+        </form>
+      </section>
+{{end}}

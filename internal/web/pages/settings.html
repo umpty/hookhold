@@ -1,0 +1,38 @@
+{{define "content"}}
+      <h1>Settings</h1>
+      <section>
+        <h2>Storage</h2>
+        {{- if .Data.Usage.Full}}
+        <p class="notice error" role="alert">Full, webhooks are refused</p>
+        {{- end}}
+        <dl class="facts">
+          <dt>Used</dt><dd>{{size .Data.Usage.Used}}</dd>
+          <dt>Free on the disk</dt><dd>{{size .Data.Usage.Free}}</dd>
+          <dt>Requests are kept</dt><dd>{{.Data.Keep}}</dd>
+          <dt>Version</dt><dd>{{.Data.Version}}</dd>
+        </dl>
+      </section>
+      <section>
+        <h2>Password</h2>
+        <form class="form" method="post" action="/settings/password">
+          <div class="field">
+            <label for="old">Current password</label>
+            <input id="old" name="old" type="password" autocomplete="current-password" required
+              {{- if eq .Data.Field "old"}} aria-invalid="true" aria-describedby="old-error"{{end}}>
+            {{- if eq .Data.Field "old"}}
+            <p class="error" id="old-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <div class="field">
+            <label for="password">New password</label>
+            <input id="password" name="password" type="password" autocomplete="new-password" minlength="15" required aria-describedby="password-rule
+              {{- if eq .Data.Field "password"}} password-error" aria-invalid="true{{end}}">
+            <small id="password-rule">15 characters or more</small>
+            {{- if eq .Data.Field "password"}}
+            <p class="error" id="password-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <button class="button">Change password</button>
+        </form>
+      </section>
+{{end}}

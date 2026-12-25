@@ -1,0 +1,8 @@
+{{define "content"}}
+      <h1>{{plain .Title}}</h1>
+      <p>{{.Data.Count}} requests are deleted and the address stops working.</p>
+      <form class="actions" method="post" action="/inboxes/{{.Data.State.ID}}/delete">
+        <button class="button danger">Delete</button>
+        <a class="button" href="/inboxes/{{.Data.State.ID}}">Keep</a>
+      </form>
+{{end}}

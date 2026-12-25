@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{plain .Title}} - hookhold</title>
+    <link rel="icon" href="{{asset "logo.svg"}}">
+    <link rel="stylesheet" href="{{asset "tokens.css"}}">
+    <link rel="stylesheet" href="{{asset "style.css"}}">
+    <script src="{{asset "app.js"}}" defer></script>
+  </head>
+  <body>
+    <a class="skip" href="#content">Skip to content</a>
+    <header class="bar">
+      <div class="bar-inside">
+        <a class="brand" href="/"><img src="{{asset "logo.svg"}}" alt="" width="24" height="24">hookhold</a>
+        {{- if .Section}}
+        <nav aria-label="Main">
+          <a href="/"{{if eq .Section "requests"}} aria-current="page"{{end}}>Requests</a>
+          <a href="/inboxes"{{if eq .Section "inboxes"}} aria-current="page"{{end}}>Inboxes</a>
+          <a href="/settings"{{if eq .Section "settings"}} aria-current="page"{{end}}>Settings</a>
+        </nav>
+        <form method="post" action="/logout"><button class="button quiet">Sign out</button></form>
+        {{- end}}
+      </div>
+    </header>
+    <main id="content"{{if not .Section}} class="narrow"{{end}}>
+{{template "content" .}}
+    </main>
+  </body>
+</html>
+{{- define "spans"}}{{range .}}{{if .Marked}}<b class="mark">{{.Text}}</b>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+{{- define "time"}}<time datetime="{{machine .}}">{{clock .}}</time>{{end}}
+{{- define "signature"}}
+  {{- if eq . "valid"}}<span class="good">Valid</span>
+  {{- else if eq . "unchecked"}}<span class="muted">Not checked</span>
+  {{- else if eq . "missing"}}<span class="bad">Missing</span>
+  {{- else if eq . "expired"}}<span class="bad">Too old</span>
+  {{- else}}<span class="bad">Wrong</span>{{end}}
+{{- end}}
+{{- define "reason"}}{{if eq . "expired"}}deleted by age before delivery{{else}}{{.}}{{end}}{{end}}

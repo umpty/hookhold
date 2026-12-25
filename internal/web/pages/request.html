@@ -1,0 +1,57 @@
+{{define "content"}}
+{{- $request := .Data.Request}}
+{{- $show := ""}}{{if .Data.Revealed}}{{$show = "&show=all"}}{{end}}
+      <h1 class="code">{{plain $request.Method}} {{with path $request.Path}}{{template "spans" .}}{{else}}/{{end}}</h1>
+      <dl class="facts">
+        <dt>Received</dt><dd>{{template "time" $request.ReceivedAt}}</dd>
+        <dt>Inbox</dt><dd><a href="/inboxes/{{$request.InboxID}}">{{plain $request.InboxName}}</a></dd>
+        <dt>From</dt><dd>{{plain $request.Sender}}</dd>
+        <dt>Signature</dt><dd>{{template "signature" $request.Signature}}{{with .Data.Now}}, with the present settings {{template "signature" .}}{{end}}</dd>
+        {{- if $request.Event}}
+        <dt>Event</dt><dd class="code">{{template "spans" (visible $request.Event)}}</dd>
+        {{- end}}
+        {{- if $request.Repeats}}
+        <dt>Repeat of</dt><dd class="code"><a href="/requests/{{$request.Repeats}}">{{$request.Repeats}}</a></dd>
+        {{- end}}
+        <dt>Identifier</dt><dd class="code">{{$request.UID}}</dd>
+      </dl>
+      <section class="panel" aria-labelledby="body-title">
+        <div class="panel-bar">
+          <h2 id="body-title">Body, {{size $request.Size}}</h2>
+          <div>
+            {{- $kind := .Data.Body.Kind}}
+            {{- if $request.Size}}
+            {{- range .Data.Body.Kinds}}
+            <a href="?view={{.}}{{$show}}"{{if eq . $kind}} aria-current="true"{{end}}>{{if eq . "json"}}JSON{{else if eq . "text"}}Text{{else}}Bytes{{end}}</a>
+            {{- end}}
+            <a href="/requests/{{$request.UID}}/body" download>Download</a>
+            {{- end}}
+          </div>
+        </div>
+        {{- if $request.Size}}
+        <pre tabindex="0"{{if eq $kind "hex"}} class="fixed"{{end}}>{{template "spans" .Data.Body.Text}}</pre>
+        {{- if .Data.Body.Cut}}
+        <div class="panel-bar"><span>The first {{.Data.Body.Cut}} bytes</span></div>
+        {{- end}}
+        {{- end}}
+      </section>
+      <section class="panel" aria-labelledby="head-title">
+        <div class="panel-bar">
+          <h2 id="head-title">Head</h2>
+          <div>
+            {{- if .Data.Hidden}}
+            <a href="?view={{$kind}}&show=all">Show hidden values</a>
+            {{- else if .Data.Revealed}}
+            <a href="?view={{$kind}}">Hide values</a>
+            {{- end}}
+            <a href="/requests/{{$request.UID}}/raw" download>Download request</a>
+          </div>
+        </div>
+        <dl class="head-lines">
+          <dd class="line">{{template "spans" .Data.Line}}</dd>
+          {{- range .Data.Headers}}
+          <dt>{{template "spans" .Name}}</dt><dd>{{if .Hidden}}<span class="hidden">hidden</span>{{else}}{{template "spans" .Value}}{{end}}</dd>
+          {{- end}}
+        </dl>
+      </section>
+{{end}}
