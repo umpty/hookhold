@@ -548,6 +548,8 @@ func TestPassesWebhooksOnToAProgram(t *testing.T) {
 	uid, err := running.send(t, owner, "/%1b%5b31m?token=geheim", "hello")
 	check(t, err)
 
+	wait(t, "a call", func() bool { return len(got) > 0 })
+
 	if call := <-got; call != "/hooks/%1b%5b31m?token=geheim hello" {
 		t.Errorf("the program got %q", call)
 	}

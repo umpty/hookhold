@@ -395,7 +395,7 @@ func TestPassesThePathOnWhenAsked(t *testing.T) {
 	target := fixture.target(t, app.URL+"/hooks/", func(target *store.Target) { target.PassPath = true })
 
 	for path, want := range map[string]string{
-		"": "/hooks/", "/a": "/hooks/a", "/a%2Fb/?x": "/hooks/a%2Fb/?x", "/a//b": "/hooks/a//b", "/...": "/hooks/...", "?x=../y": "/hooks/?x=../y",
+		"": "/hooks/", "/a": "/hooks/a", "/a%2Fb/?x": "/hooks/a%2Fb/?x", "/a//b": "/hooks/a//b", "/...": "/hooks/...", "/%0d%0a%1b": "/hooks/%0d%0a%1b", "?x=../y": "/hooks/?x=../y",
 	} {
 		before := len(app.got())
 		assert.Equal(t, path, fixture.attempts(t, fixture.add(t, path, "x"), 1).Attempts[0].Error, "")
@@ -406,7 +406,7 @@ func TestPassesThePathOnWhenAsked(t *testing.T) {
 
 	for _, path := range []string{
 		"/..", "/../admin", "/a/../../admin", "/./a", "/%2e%2e/admin", "/%2E./admin", "/%252e%252e/admin", "/..%2fadmin", `/..\admin`, "/..%5cadmin",
-		"/..;/admin", "/a/..;x=1/admin", "/%0d%0a", "/%",
+		"/..;/admin", "/a/..;x=1/admin", "/%",
 	} {
 		state := fixture.attempts(t, fixture.add(t, path, "x"), 1)
 		assert.Equal(t, path, state.Attempts[0].Error, "the path climbs out of the address of the target")
