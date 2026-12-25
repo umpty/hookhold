@@ -23,6 +23,7 @@ import (
 const (
 	samplePath   = "/x?y"
 	sampleTarget = "App"
+	rare         = "needle"
 )
 
 type clock struct {
@@ -358,7 +359,7 @@ func TestListsInPages(t *testing.T) {
 
 	slices.Reverse(want)
 
-	for _, filter := range []store.Filter{{}, {InboxID: fixture.inbox.ID}, {Text: "needle"}, {Text: "A: b"}} {
+	for _, filter := range []store.Filter{{}, {InboxID: fixture.inbox.ID}, {Text: rare}, {Text: "A: b"}} {
 		assert.Equal(t, fmt.Sprintf("%+v", filter), fixture.pages(t, filter), want)
 	}
 
@@ -397,7 +398,7 @@ func TestSearchCrossesWindows(t *testing.T) {
 	t.Parallel()
 
 	fixture := open(t)
-	first := fixture.add(t, "needle")
+	first := fixture.add(t, rare)
 
 	var wait sync.WaitGroup
 
@@ -411,7 +412,7 @@ func TestSearchCrossesWindows(t *testing.T) {
 
 	wait.Wait()
 
-	found := assert.Must(fixture.List(t.Context(), store.Filter{Text: "needle"}, 0, 5))(t)
+	found := assert.Must(fixture.List(t.Context(), store.Filter{Text: rare}, 0, 5))(t)
 	if len(found.Requests) != 1 || found.Requests[0].UID != first || found.Before != 0 {
 		t.Errorf("found %d, next %d", len(found.Requests), found.Before)
 	}
@@ -421,7 +422,7 @@ func TestSearchStopsInTimeAndGoesOn(t *testing.T) {
 	t.Parallel()
 
 	fixture := open(t)
-	first := fixture.add(t, "needle")
+	first := fixture.add(t, rare)
 	fixture.clock.Move(time.Hour)
 
 	var wait sync.WaitGroup
@@ -443,7 +444,7 @@ func TestSearchStopsInTimeAndGoesOn(t *testing.T) {
 
 		return slow.Now()
 	}})
-	filter := store.Filter{Text: "needle"}
+	filter := store.Filter{Text: rare}
 
 	page := assert.Must(reopened.List(t.Context(), filter, 0, 10))(t)
 	assert.Equal(t, "found at first", len(page.Requests), 0)
