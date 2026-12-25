@@ -2,9 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
-	"io/fs"
-	"os"
 	"time"
 )
 
@@ -15,7 +12,7 @@ type space struct {
 	full    bool
 }
 
-// Usage is how much room the data takes.
+// Usage is how much room the data takes. The journal comes on top, which has at most 64 MB when nothing is written.
 type Usage struct {
 	Used int64
 	Free int64
@@ -32,19 +29,12 @@ func (s *Store) Usage(ctx context.Context) (Usage, error) {
 		return usage, wrap("size", err)
 	}
 
-	journal, err := os.Stat(s.path(fileName + "-wal"))
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return usage, wrap("size", err)
-	}
-
-	if err == nil {
-		usage.Used += journal.Size()
-	}
-
-	usage.Free, err = free(s.options.Directory)
+	available, err := free(s.options.Directory)
 	if err != nil {
 		return usage, wrap("free space", err)
 	}
+
+	usage.Free = available
 
 	usage.Full = usage.Free < s.options.MinFree || s.options.MaxStorage > 0 && usage.Used >= s.options.MaxStorage
 

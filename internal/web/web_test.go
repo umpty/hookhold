@@ -228,6 +228,10 @@ func TestLimitsGuesses(t *testing.T) {
 	}
 
 	contains(t, site.post(t, "/login", passwordName, phrase), http.StatusTooManyRequests, "Too many attempts")
+
+	request := site.request(t, http.MethodPost, "/login", url.Values{passwordName: {phrase}})
+	request.Header.Set("X-Forwarded-For", "192.0.2.1, 192.0.2.7")
+	leads(t, site.do(t, request), "/")
 }
 
 func TestEverythingNeedsASession(t *testing.T) {

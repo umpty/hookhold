@@ -3,6 +3,7 @@ package main_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -42,6 +43,17 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 	confirmed := map[string]string{}
 	refused := 0
 
+	// What cannot be written down must not make the server send the same webhook over and over.
+	var calls sync.Map
+
+	app := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		if _, twice := calls.LoadOrStore(request.Header.Get("Hookhold-Id"), true); twice {
+			t.Error("a webhook was sent twice")
+		}
+	}))
+	t.Cleanup(app.Close)
+	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{"name": {"App"}, "url": {app.URL}, "internal": {"yes"}})
+
 	for number := range 1000 {
 		body := strconv.Itoa(number) + strings.Repeat("x", piece)
 
@@ -67,6 +79,8 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 	}
 
 	intact(t, running, owner, confirmed)
+	time.Sleep(5 * time.Second)
+	calls.Clear()
 	running.kill(t)
 
 	running = serve(t, data, "--min-free", "0", "--rate", unbound)

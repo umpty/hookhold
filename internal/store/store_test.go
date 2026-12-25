@@ -1044,6 +1044,72 @@ func TestEveryCallSaysWhenTheDatabaseIsGone(t *testing.T) {
 	}
 }
 
+// Nothing but a cut of the power would show that one of these is missing.
+func TestFlushesTheDiskBeforeItAnswers(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	assert.OK(t, fixture.Close())
+
+	reopened := openAt(t, store.Options{Directory: fixture.directory})
+
+	for name, want := range map[string]string{
+		"journal_mode": "wal", "synchronous": "2", "fullfsync": "1", "checkpoint_fullfsync": "1", "foreign_keys": "1", "auto_vacuum": "2", "secure_delete": "2",
+	} {
+		assert.Equal(t, name, assert.Must(reopened.Pragma(t.Context(), name))(t), want)
+	}
+}
+
+// Every format that was ever released has a file in testdata. HOOKHOLD_WRITE_FORMAT=1 writes the one of the present format.
+func TestOpensEveryFormat(t *testing.T) {
+	t.Parallel()
+
+	const present = "testdata/format-1.db"
+
+	if os.Getenv("HOOKHOLD_WRITE_FORMAT") != "" {
+		writeFormat(t, present)
+	}
+
+	for _, file := range assert.Must(filepath.Glob("testdata/format-*.db"))(t) {
+		directory := t.TempDir()
+		content := assert.Must(os.ReadFile(filepath.Clean(file)))(t)
+		assert.OK(t, os.WriteFile(filepath.Join(directory, "hookhold.db"), content, 0o600))
+
+		for range 2 {
+			opened := openAt(t, store.Options{Directory: directory})
+			inbox := assert.Must(opened.InboxByKey(t.Context(), "example-inbox"))(t)
+			assert.Equal(t, "scheme", inbox.Scheme, signature.Scheme{Provider: signature.Stripe, Secrets: []string{"example"}})
+
+			request := assert.Must(opened.Request(t.Context(), "example-request"))(t)
+			assert.Equal(t, "content", assert.Must(opened.Content(t.Context(), request.ID))(t), store.Content{Head: []byte("POST / HTTP/1.1\r\n\r\n"), Body: []byte("example body")})
+
+			deliveries := assert.Must(opened.Deliveries(t.Context(), request.ID))(t)
+			assert.True(t, "the delivery failed once and still waits",
+				len(deliveries) == 1 && deliveries[0].State == store.Waiting && len(deliveries[0].Attempts) == 1 && deliveries[0].Target == "App")
+			assert.Equal(t, "password", assert.Must(opened.Password(t.Context()))(t), "example")
+			assert.OK(t, opened.Close())
+		}
+	}
+}
+
+func writeFormat(t *testing.T, path string) {
+	t.Helper()
+
+	fixture := open(t)
+	ctx := t.Context()
+	fixture.inbox.Scheme.Secrets = []string{"example"}
+	assert.OK(t, fixture.UpdateInbox(ctx, &fixture.inbox))
+
+	target := fixture.target(t)
+	fixture.add(t, "example body", event("example"), func(arrival *store.Arrival) { arrival.Head = []byte("POST / HTTP/1.1\r\n\r\n") })
+	fixture.finish(t, fixture.due(t, &target)[0], store.Waiting, time.Hour)
+	assert.OK(t, fixture.SetPassword(ctx, "example"))
+	assert.OK(t, fixture.Exec(ctx, "UPDATE inboxes SET key = 'example-inbox'; UPDATE requests SET uid = 'example-request'"))
+	assert.OK(t, os.MkdirAll(filepath.Dir(path), 0o750))
+	assert.OK(t, os.RemoveAll(path))
+	assert.OK(t, fixture.Backup(ctx, path))
+}
+
 func only[T any](_ T, err error) error { return err }
 
 func last[A, B any](_ A, _ B, err error) error { return err }

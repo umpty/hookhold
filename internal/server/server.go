@@ -289,11 +289,18 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 }
 
 // clean removes what is too old, in small steps, so that webhooks never wait long for the disk.
+// It does not begin at once, because the clock of a machine that just started can be wrong.
 func (s *Server) clean(ctx context.Context) {
 	ticker := time.NewTicker(cleanEvery)
 	defer ticker.Stop()
 
 	for {
+		select {
+		case <-ticker.C:
+		case <-ctx.Done():
+			return
+		}
+
 		for more := true; more && ctx.Err() == nil; {
 			var err error
 
@@ -301,12 +308,6 @@ func (s *Server) clean(ctx context.Context) {
 			if err != nil && ctx.Err() == nil {
 				s.log.Error("old webhooks are not deleted", "error", err)
 			}
-		}
-
-		select {
-		case <-ticker.C:
-		case <-ctx.Done():
-			return
 		}
 	}
 }

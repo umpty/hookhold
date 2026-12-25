@@ -208,10 +208,7 @@ func (w *Web) logout(writer http.ResponseWriter, request *http.Request) error {
 
 // mayTry limits how often one sender may guess a password or a code.
 func (w *Web) mayTry(request *http.Request) bool {
-	host, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		host = request.RemoteAddr
-	}
+	host := visitor(request)
 
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
@@ -227,6 +224,26 @@ func (w *Web) mayTry(request *http.Request) bool {
 	}
 
 	return limiter.AllowN(w.options.Now(), 1)
+}
+
+// visitor tells who asks. Behind a proxy that is the last address the proxy wrote down, because otherwise
+// one stranger who guesses would lock everybody out. Whoever is on this side of the proxy may lie about it.
+func visitor(request *http.Request) string {
+	host, _, err := net.SplitHostPort(request.RemoteAddr)
+	if err != nil {
+		return request.RemoteAddr
+	}
+
+	peer := net.ParseIP(host)
+	came := request.Header.Values("X-Forwarded-For")
+
+	if peer == nil || !peer.IsLoopback() && !peer.IsPrivate() || len(came) == 0 {
+		return host
+	}
+
+	last := came[len(came)-1]
+
+	return strings.TrimSpace(last[strings.LastIndex(last, ",")+1:])
 }
 
 // localPath only lets a path of this site through.
