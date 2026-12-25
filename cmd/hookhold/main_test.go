@@ -204,6 +204,8 @@ func serve(t *testing.T, data string, arguments ...string) *server {
 	running := &server{command: command, notes: &notes{}, done: make(chan error, 1)}
 	command.Stderr = running.notes
 
+	prepare(command)
+
 	stdout, err := command.StdoutPipe()
 	check(t, err)
 	check(t, command.Start())
@@ -260,13 +262,7 @@ func (s *server) kill(t *testing.T) {
 func (s *server) stop(t *testing.T) {
 	t.Helper()
 
-	if runtime.GOOS == windows {
-		s.kill(t)
-
-		return
-	}
-
-	check(t, s.command.Process.Signal(syscall.SIGTERM))
+	check(t, interrupt(s.command.Process))
 
 	s.ended = true
 
@@ -554,6 +550,7 @@ func TestPassesWebhooksOnToAProgram(t *testing.T) {
 	output, printed := &notes{}, &notes{}
 	listening.Env = append(os.Environ(), "HOOKHOLD_TOKEN="+token)
 	listening.Stdout, listening.Stderr = printed, output
+	prepare(listening)
 	check(t, listening.Start())
 
 	uid, err := running.send(t, owner, "/%1b%5b31m?token=geheim", "hello")
@@ -573,13 +570,9 @@ func TestPassesWebhooksOnToAProgram(t *testing.T) {
 		t.Errorf("stdout = %q", text)
 	}
 
-	if runtime.GOOS == windows {
-		check(t, listening.Process.Kill())
-	} else {
-		check(t, listening.Process.Signal(os.Interrupt))
-	}
+	check(t, interrupt(listening.Process))
 
-	if code := exitCode(t, listening.Wait()); runtime.GOOS != windows && code != 130 {
+	if code := exitCode(t, listening.Wait()); code != 130 {
 		t.Errorf("exit code = %d, want 130", code)
 	}
 
