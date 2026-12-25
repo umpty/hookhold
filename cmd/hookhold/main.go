@@ -101,7 +101,7 @@ func root() *cobra.Command {
 	command.SetOut(os.Stdout)
 	command.SetErr(os.Stderr)
 	command.SetUsageTemplate(command.UsageTemplate() + "\n" + exitCodes + "\n")
-	command.AddCommand(serveCommand())
+	command.AddCommand(serveCommand(), listenCommand(), passwordCommand(), backupCommand(), healthCommand())
 
 	return command
 }
@@ -137,20 +137,29 @@ func serveCommand() *cobra.Command {
 		Example: "  hookhold serve\n  HOOKHOLD_URL=https://hooks.example.com hookhold serve --listen :8080",
 		Args:    usage(cobra.NoArgs),
 		RunE: func(command *cobra.Command, _ []string) error {
-			settings, err := server.Parse(settingsOf(command))
+			settings, err := server.Parse(settingsOf(command, server.SettingList()))
 			if err != nil {
 				return usageError{err}
 			}
 
 			log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+			warnUnknown(log)
 
 			return server.Run(command.Context(), settings, version(), log, os.Stderr)
 		},
 	}
 
+	settings := server.SettingList()
+	addSettings(command, settings)
+
+	return command
+}
+
+// addSettings makes an option of every setting and lists its variable in the help.
+func addSettings(command *cobra.Command, settings []server.Setting) {
 	var variables strings.Builder
 
-	for _, setting := range server.SettingList() {
+	for _, setting := range settings {
 		command.Flags().String(setting.Option, setting.Default, setting.Help)
 
 		_, _ = fmt.Fprintf(&variables, "  %-24s --%s\n", setting.Variable, setting.Option)
@@ -158,19 +167,17 @@ func serveCommand() *cobra.Command {
 
 	command.Flags().SortFlags = false
 	command.Long = command.Short + ".\n\nEvery option can also be set in the environment. An option wins.\n\n" + variables.String()
-
-	return command
 }
 
 // settingsOf reads a setting from the options, then from the environment, then takes the default.
-func settingsOf(command *cobra.Command) func(option string) string {
+func settingsOf(command *cobra.Command, settings []server.Setting) func(option string) string {
 	return func(option string) string {
 		flag := command.Flags().Lookup(option)
 		if flag.Changed {
 			return flag.Value.String()
 		}
 
-		for _, setting := range server.SettingList() {
+		for _, setting := range settings {
 			if setting.Option == option {
 				if text := os.Getenv(setting.Variable); text != "" {
 					return text
@@ -179,6 +186,20 @@ func settingsOf(command *cobra.Command) func(option string) string {
 		}
 
 		return flag.DefValue
+	}
+}
+
+// warnUnknown finds misspelled variables, which would otherwise do nothing without a word.
+func warnUnknown(log *slog.Logger) {
+	known := map[string]bool{tokenVariable: true, serverVariable: true}
+	for _, setting := range server.SettingList() {
+		known[setting.Variable] = true
+	}
+
+	for _, entry := range os.Environ() {
+		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "HOOKHOLD_") && !known[name] {
+			log.Warn("an unknown setting is ignored", "variable", name)
+		}
 	}
 }
 

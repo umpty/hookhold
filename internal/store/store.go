@@ -146,6 +146,9 @@ func (s *Store) prepare(ctx context.Context, alone bool) error {
 	}
 }
 
+// File returns the path of the database in a data directory.
+func File(directory string) string { return filepath.Join(directory, fileName) }
+
 func (s *Store) path(name string) string {
 	return filepath.Join(s.options.Directory, name)
 }
