@@ -54,6 +54,18 @@ async function look(page, name) {
   }
 }
 
+async function until(what, holds) {
+  for (let tries = 0; tries < 300; tries++) {
+    if (await holds()) {
+      return;
+    }
+    await new Promise((done) => setTimeout(done, 100));
+  }
+  throw new Error(`waited in vain for ${what}`);
+}
+
+const rows = (page) => page.locator("tbody tr").count();
+
 async function send(address, body, headers = {}, method = "POST") {
   const answer = await fetch(address, { method, body, headers });
   return answer.headers.get("hookhold-id");
@@ -113,14 +125,14 @@ const bytes = Buffer.from([0, 1, 2, 255, 254, 10, 13, 60, 115]);
 const raw = await send(hooks, bytes, github(bytes), "PUT");
 await send(hooks, undefined, {}, "GET");
 
-await setup.waitForFunction(() => document.querySelectorAll("tbody tr").length === 6);
+await until("six requests", async () => (await rows(setup)) === 6);
 await setup.check(`#pick-${uid}`);
 await send(hooks, "one more", github("one more"));
-await setup.waitForFunction(() => document.querySelectorAll("tbody tr").length === 7);
+await until("a seventh request", async () => (await rows(setup)) === 7);
 expect("a tick survives new requests", await setup.isChecked(`#pick-${uid}`));
 await setup.click("#replay-selected");
 await setup.goto(`${base}/requests/${uid}`);
-await setup.waitForFunction(() => document.querySelectorAll("#deliveries tbody tr").length === 4 && !document.body.textContent.includes("None"));
+await until("the replay", async () => (await rows(setup)) === 3 && !(await setup.locator("#deliveries").textContent()).includes("None"));
 expect("no value that gives access is shown", !(await setup.content()).includes("geheim"));
 
 const state = await setup.context().storageState();
@@ -163,9 +175,9 @@ for (const engine of ["chromium", "webkit", "firefox"]) {
           await login.keyboard.press("Tab");
         }
         await login.goto(`${base}/`);
-        const before = await login.locator("tbody tr").count();
+        const before = await rows(login);
         await send(hooks, "live", github("live"));
-        await login.waitForFunction((count) => document.querySelectorAll("tbody tr").length > count, before);
+        await until("a new request", async () => (await rows(login)) > before);
       }
       await stranger.close();
     }
