@@ -10,8 +10,8 @@ function localTimes(root) {
 }
 
 function showCopy(root) {
-  for (const button of root.querySelectorAll("[data-copy]")) {
-    button.hidden = false;
+  for (const control of root.querySelectorAll("[data-copy], [data-pick-all]")) {
+    control.hidden = false;
   }
 }
 
@@ -50,6 +50,18 @@ async function refresh() {
   const chosen = selected(region);
   for (const box of next.querySelectorAll("input[name=uid]")) {
     box.checked = chosen.has(box.value);
+  }
+  const target = region.querySelector("select");
+  if (target && next.querySelector("select")) {
+    next.querySelector("select").value = target.value;
+  }
+  const open = Array.from(region.querySelectorAll("details"), (details) => details.open);
+  if (region.querySelector("details[open]")) {
+    Array.from(next.querySelectorAll("details"))
+      .slice(-open.length)
+      .forEach((details, index) => {
+        details.open = open[index];
+      });
   }
   localTimes(next);
   showCopy(next);
@@ -95,6 +107,14 @@ document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-copy]");
   if (button) {
     copy(button);
+  }
+});
+
+document.addEventListener("change", (event) => {
+  if (event.target.matches("[data-pick-all]")) {
+    for (const box of document.querySelectorAll("input[name=uid]")) {
+      box.checked = event.target.checked;
+    }
   }
 });
 

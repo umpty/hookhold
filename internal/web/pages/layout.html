@@ -39,3 +39,15 @@
   {{- else}}<span class="bad">Wrong</span>{{end}}
 {{- end}}
 {{- define "reason"}}{{if eq . "expired"}}deleted by age before delivery{{else}}{{.}}{{end}}{{end}}
+{{- define "target"}}
+  {{- if .Paused}}<span class="wait">Paused</span>
+  {{- else if .LastError}}<span class="bad">Failing</span>
+  {{- else if .LastAt.IsZero}}<span class="muted">Not used yet</span>
+  {{- else}}<span class="good">Working</span>{{end}}
+{{- end}}
+{{- define "state"}}
+  {{- if eq . "delivered"}}<span class="good">Delivered</span>
+  {{- else if eq . "failed"}}<span class="bad">Failed</span>
+  {{- else if eq . "waiting"}}<span class="wait">Waiting</span>
+  {{- else}}<span class="muted">Skipped</span>{{end}}
+{{- end}}

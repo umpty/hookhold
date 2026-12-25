@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"slices"
@@ -28,6 +29,7 @@ var (
 type inboxForm struct {
 	Inbox     store.Inbox
 	State     store.InboxState
+	Targets   []store.TargetState
 	Providers []choice
 	// Known is how many secrets are stored. The secrets are never shown.
 	Known int
@@ -35,7 +37,6 @@ type inboxForm struct {
 	Field string
 	Error string
 	Saved bool
-	Count int
 }
 
 func providers() []choice {
@@ -58,12 +59,21 @@ func (w *Web) showInboxes(writer http.ResponseWriter, request *http.Request) err
 	return w.show(writer, inboxesPage, page{Title: "Inboxes", Section: inboxesPage, Data: inboxes})
 }
 
-func (w *Web) showNewInbox(writer http.ResponseWriter, _ *http.Request) error {
-	return w.showInboxForm(writer, http.StatusOK, &inboxForm{})
+func (w *Web) showNewInbox(writer http.ResponseWriter, request *http.Request) error {
+	return w.showInboxForm(request.Context(), writer, http.StatusOK, &inboxForm{})
 }
 
-func (w *Web) showInboxForm(writer http.ResponseWriter, status int, form *inboxForm) error {
+func (w *Web) showInboxForm(ctx context.Context, writer http.ResponseWriter, status int, form *inboxForm) error {
 	form.Providers = providers()
+
+	if form.Inbox.ID != 0 {
+		targets, err := w.store.Targets(ctx, form.Inbox.ID)
+		if err != nil {
+			return err //nolint:wrapcheck // the storage says what it was doing
+		}
+
+		form.Targets = targets
+	}
 
 	title := "New inbox"
 	if form.Inbox.ID != 0 {
@@ -77,7 +87,7 @@ func (w *Web) createInbox(writer http.ResponseWriter, request *http.Request) err
 	form := &inboxForm{}
 
 	if err := readInbox(request, form); err != nil {
-		return w.showInboxForm(writer, http.StatusUnprocessableEntity, form)
+		return w.showInboxForm(request.Context(), writer, http.StatusUnprocessableEntity, form)
 	}
 
 	inbox, err := w.store.CreateInbox(request.Context(), form.Inbox.Name, form.Inbox.Scheme)
@@ -85,7 +95,7 @@ func (w *Web) createInbox(writer http.ResponseWriter, request *http.Request) err
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	return redirect(writer, request, inboxesPath+"/"+strconv.FormatInt(inbox.ID, 10))
+	return redirect(writer, request, inboxPath(inbox.ID))
 }
 
 // readInbox takes the fields of the form into the inbox. A problem is also noted in the form.
@@ -184,7 +194,7 @@ func (w *Web) showInbox(writer http.ResponseWriter, request *http.Request) error
 		return err
 	}
 
-	return w.showInboxForm(writer, http.StatusOK, &inboxForm{
+	return w.showInboxForm(request.Context(), writer, http.StatusOK, &inboxForm{
 		Inbox: state.Inbox, State: state, Known: len(state.Scheme.Secrets), Saved: request.URL.Query().Has("saved"),
 	})
 }
@@ -198,14 +208,14 @@ func (w *Web) updateInbox(writer http.ResponseWriter, request *http.Request) err
 	form := &inboxForm{Inbox: state.Inbox, State: state, Known: len(state.Scheme.Secrets)}
 
 	if err := readInbox(request, form); err != nil {
-		return w.showInboxForm(writer, http.StatusUnprocessableEntity, form)
+		return w.showInboxForm(request.Context(), writer, http.StatusUnprocessableEntity, form)
 	}
 
 	if err := w.store.UpdateInbox(request.Context(), &form.Inbox); err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	return redirect(writer, request, inboxesPath+"/"+strconv.FormatInt(state.ID, 10)+"?saved")
+	return redirect(writer, request, inboxPath(state.ID)+"?saved")
 }
 
 func (w *Web) showDeleteInbox(writer http.ResponseWriter, request *http.Request) error {
@@ -224,8 +234,34 @@ func (w *Web) showDeleteInbox(writer http.ResponseWriter, request *http.Request)
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	return w.show(writer, "delete", page{Title: "Delete " + state.Name, Section: inboxesPage, Data: inboxForm{State: state, Count: count}})
+	return w.show(writer, "confirm", page{Title: "Delete " + state.Name, Section: inboxesPage, Data: confirmation{
+		Text: counted(count, "request is deleted", "requests are deleted") + ", and the address stops working.",
+		Do:   "Delete", Path: request.URL.Path, Back: inboxPath(state.ID),
+	}})
 }
+
+type confirmation struct {
+	Text   string
+	Do     string
+	Path   string
+	Back   string
+	Fields []field
+}
+
+type field struct {
+	Name  string
+	Value string
+}
+
+func counted(count int, one, many string) string {
+	if count == 1 {
+		return "1 " + one
+	}
+
+	return strconv.Itoa(count) + " " + many
+}
+
+func inboxPath(id int64) string { return inboxesPath + "/" + strconv.FormatInt(id, 10) }
 
 func (w *Web) deleteInbox(writer http.ResponseWriter, request *http.Request) error {
 	state, err := w.inboxState(request)

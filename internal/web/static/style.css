@@ -370,6 +370,29 @@ td.long {
   overflow-wrap: anywhere;
 }
 
+td.wide {
+  width: 50%;
+}
+
+.pick {
+  width: 1px;
+}
+
+select.short {
+  width: auto;
+  max-width: 16rem;
+}
+
+.attempts {
+  margin: 0;
+  padding-inline-start: 1.5em;
+}
+
+.attempts pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .number {
   text-align: end;
 }
@@ -562,10 +585,27 @@ td.long {
     display: none;
   }
 
-  td.long {
+  td.long,
+  td.wide {
     flex-basis: 100%;
     width: auto;
+  }
+
+  td.long {
     order: -1;
+  }
+
+  td.pick {
+    order: -2;
+  }
+
+  td.pick + td + td.long {
+    flex: 1;
+    order: -1;
+  }
+
+  td.pick + td {
+    flex-basis: 100%;
   }
 
   td[data-label]::before {

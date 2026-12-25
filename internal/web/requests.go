@@ -21,6 +21,8 @@ const (
 	liveIdle   = 25 * time.Second
 	liveWrite  = 10 * time.Second
 	maxSearch  = 200
+
+	requestsPage = "requests"
 )
 
 type listPage struct {
@@ -33,6 +35,8 @@ type listPage struct {
 	First bool
 	Full  bool
 	Shows []choice
+	// Targets are where the requests can be sent again. They are only known when one inbox is chosen.
+	Targets []store.TargetState
 }
 
 type choice struct {
@@ -105,13 +109,17 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 		First: before == 0 && len(queryOf(filter)) == 0 && len(list.Requests) == 0,
 	}
 
+	if content.Targets, err = w.store.Targets(ctx, filter.InboxID); err != nil {
+		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
 	if list.Before != 0 {
 		older := queryOf(filter)
 		older.Set("before", strconv.FormatInt(list.Before, 10))
 		content.Older = "/?" + older.Encode()
 	}
 
-	return w.show(writer, "requests", page{Title: "Requests", Section: "requests", Data: content})
+	return w.show(writer, requestsPage, page{Title: "Requests", Section: requestsPage, Data: content})
 }
 
 type requestPage struct {
@@ -122,7 +130,9 @@ type requestPage struct {
 	Revealed bool
 	Body     view
 	// Now is what the signature check says with the present settings, when that differs from the time of arrival.
-	Now signature.Result
+	Now        signature.Result
+	Deliveries []store.DeliveryState
+	Targets    []store.TargetState
 }
 
 func (w *Web) showRequest(writer http.ResponseWriter, request *http.Request) error {
@@ -158,7 +168,15 @@ func (w *Web) showRequest(writer http.ResponseWriter, request *http.Request) err
 		}
 	}
 
-	return w.show(writer, "request", page{Title: found.Method + " " + plainText(maskQuery(found.Path, masked)), Section: "requests", Data: shown})
+	if shown.Deliveries, err = w.store.Deliveries(ctx, found.ID); err != nil {
+		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	if shown.Targets, err = w.store.Targets(ctx, found.InboxID); err != nil {
+		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	return w.show(writer, "request", page{Title: found.Method + " " + plainText(maskQuery(found.Path, masked)), Section: requestsPage, Data: shown})
 }
 
 func (w *Web) load(request *http.Request) (store.Request, store.Content, error) {

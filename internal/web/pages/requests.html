@@ -30,13 +30,31 @@
         <p class="notice error" role="alert">Storage full, webhooks are refused. <a href="/settings">Settings</a></p>
         {{- end}}
         {{- if .Data.Page.Requests}}
+        {{- $bulk := gt (len .Data.Targets) 0}}
+        {{- if $bulk}}
+        <form id="replay" class="actions" method="post" action="/replay">
+          <input type="hidden" name="show" value="{{$filter.Show}}">
+          <input type="hidden" name="q" value="{{$filter.Text}}">
+          <label for="target">Replay to</label>
+          <select id="target" name="target" class="short">
+            {{- range .Data.Targets}}
+            <option value="{{.ID}}">{{plain .Name}}</option>
+            {{- end}}
+          </select>
+          <button class="button" id="replay-selected">Selected</button>
+          <button class="button" id="replay-all" name="all" value="yes">All found</button>
+        </form>
+        {{- end}}
         <table>
           <thead>
-            <tr><th>Received</th><th>Request</th><th>Inbox</th><th class="number">Size</th><th>Signature</th><th>Delivery</th></tr>
+            <tr>{{if $bulk}}<th class="pick"><input type="checkbox" id="pick-all" data-pick-all hidden aria-label="All on this page"></th>{{end}}<th>Received</th><th>Request</th><th>Inbox</th><th class="number">Size</th><th>Signature</th><th>Delivery</th></tr>
           </thead>
           <tbody>
             {{- range .Data.Page.Requests}}
             <tr>
+              {{- if $bulk}}
+              <td class="pick"><input form="replay" type="checkbox" name="uid" id="pick-{{.UID}}" value="{{.UID}}" aria-label="{{plain .Method}} {{clock .ReceivedAt}}"></td>
+              {{- end}}
               <td class="time">{{template "time" .ReceivedAt}}</td>
               <td class="long code"><a id="r-{{.UID}}" href="/requests/{{.UID}}"><span class="method">{{plain .Method}}</span> {{with path .Path}}{{template "spans" .}}{{else}}/{{end}}</a></td>
               <td>{{plain .InboxName}}</td>

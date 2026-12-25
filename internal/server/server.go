@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/umpty/hookhold/internal/forward"
 	"github.com/umpty/hookhold/internal/intake"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/web"
@@ -234,7 +235,11 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 		accept sync.WaitGroup
 	)
 
+	forwarding, stopForwarding := context.WithCancel(background)
+	defer stopForwarding()
+
 	work.Go(func() { s.intake.Run(background) })
+	work.Go(func() { forward.New(s.store, s.log, s.now).Run(forwarding) })
 	work.Go(func() { s.clean(background) })
 
 	failed := make(chan error, len(servers))
@@ -255,6 +260,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 	}
 
 	close(s.draining)
+	stopForwarding()
 	s.web.Stop()
 
 	ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTime)

@@ -1,0 +1,64 @@
+{{define "content"}}
+{{- $new := not .Data.Target.ID}}
+{{- $id := .Data.Target.ID}}
+      <h1>{{plain .Title}}</h1>
+      <p>Inbox <a href="/inboxes/{{.Data.Inbox.ID}}">{{plain .Data.Inbox.Name}}</a></p>
+      {{- if not $new}}
+      <section data-live aria-label="Queue">
+        <dl class="facts">
+          <dt>State</dt><dd>{{template "target" .Data.State}}</dd>
+          <dt>Waiting</dt><dd>{{.Data.State.Waiting}}{{if and .Data.State.Waiting (not .Data.State.NextAt.IsZero)}}, next at {{template "time" .Data.State.NextAt}}{{end}}</dd>
+          <dt>Failed</dt><dd>{{if .Data.State.Failed}}<a class="bad" href="/?inbox={{.Data.Inbox.ID}}&show=failed">{{.Data.State.Failed}}</a>{{else}}0{{end}}</dd>
+          {{- if not .Data.State.LastAt.IsZero}}
+          <dt>Last attempt</dt><dd>{{template "time" .Data.State.LastAt}}{{with .Data.State.LastError}}, <span class="bad">{{plain .}}</span>{{end}}</dd>
+          {{- end}}
+        </dl>
+        <div class="actions">
+          <form method="post" action="/targets/{{$id}}/pause">
+            {{- if not .Data.State.Paused}}<input type="hidden" name="paused" value="yes">{{end}}
+            <button class="button" id="pause">{{if .Data.State.Paused}}Resume{{else}}Pause{{end}}</button>
+          </form>
+          {{- if .Data.State.Waiting}}
+          <form method="post" action="/targets/{{$id}}/retry"><button class="button" id="retry">Try now</button></form>
+          <a class="button" id="skip" href="/targets/{{$id}}/skip">Skip waiting</a>
+          {{- end}}
+        </div>
+      </section>
+      {{- end}}
+      <section>
+        {{- if not $new}}
+        <h2>Target</h2>
+        {{- end}}
+        {{- if .Data.Saved}}
+        <p class="good" role="status">Saved</p>
+        {{- end}}
+        <form class="form" method="post" action="{{if $new}}/inboxes/{{.Data.Inbox.ID}}/targets{{else}}/targets/{{$id}}{{end}}">
+          <div class="field">
+            <label for="name">Name</label>
+            <input id="name" name="name" maxlength="80" autocomplete="off" required{{if $new}} autofocus{{end}} value="{{.Data.Target.Name}}"
+              {{- if eq .Data.Field "name"}} aria-invalid="true" aria-describedby="name-error"{{end}}>
+            {{- if eq .Data.Field "name"}}
+            <p class="error" id="name-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <div class="field">
+            <label for="url">Address</label>
+            <input id="url" name="url" type="url" maxlength="2000" autocomplete="off" spellcheck="false" required placeholder="https://" value="{{.Data.Target.URL}}"
+              {{- if eq .Data.Field "url"}} aria-invalid="true" aria-describedby="url-error"{{end}}>
+            {{- if eq .Data.Field "url"}}
+            <p class="error" id="url-error" role="alert">{{.Data.Error}}</p>
+            {{- end}}
+          </div>
+          <div class="check"><input id="internal" name="internal" type="checkbox" value="yes"{{if .Data.Target.Internal}} checked{{end}}><label for="internal">Allow internal networks</label></div>
+          <div class="check"><input id="path" name="path" type="checkbox" value="yes"{{if .Data.Target.PassPath}} checked{{end}}><label for="path">Append the path</label></div>
+          <div class="check"><input id="order" name="order" type="checkbox" value="yes"{{if .Data.Target.KeepOrder}} checked{{end}}><label for="order">Keep order</label></div>
+          <div class="check"><input id="repeats" name="repeats" type="checkbox" value="yes"{{if .Data.Target.SkipRepeats}} checked{{end}}><label for="repeats">Skip repeats</label></div>
+          <div class="actions">
+            <button class="button primary">{{if $new}}Create{{else}}Save{{end}}</button>
+            {{- if not $new}}
+            <a class="button danger" href="/targets/{{$id}}/delete">Delete</a>
+            {{- end}}
+          </div>
+        </form>
+      </section>
+{{end}}

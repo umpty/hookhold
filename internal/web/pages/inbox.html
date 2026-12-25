@@ -10,6 +10,30 @@
         </div>
         <p><a href="/?inbox={{.Data.Inbox.ID}}">Requests</a></p>
       </section>
+      <section id="targets">
+        <div class="head">
+          <h2>Targets</h2>
+          <a class="button" href="/inboxes/{{.Data.Inbox.ID}}/targets">New target</a>
+        </div>
+        {{- if .Data.Targets}}
+        <table>
+          <thead><tr><th>Name</th><th>Address</th><th>State</th><th class="number">Waiting</th><th class="number">Failed</th></tr></thead>
+          <tbody>
+            {{- range .Data.Targets}}
+            <tr>
+              <td class="long"><a href="/targets/{{.ID}}">{{plain .Name}}</a></td>
+              <td class="code">{{plain (host .URL)}}</td>
+              <td class="short">{{template "target" .}}</td>
+              <td class="short number" data-label="Waiting">{{.Waiting}}</td>
+              <td class="short number" data-label="Failed">{{.Failed}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <p>No targets yet.</p>
+        {{- end}}
+      </section>
       {{- if .Data.State.Refused}}
       <section id="refused">
         <h2>Refused</h2>
