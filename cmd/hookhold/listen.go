@@ -144,7 +144,9 @@ func readToken(path string) (string, error) {
 		return strings.TrimSpace(token), nil
 	}
 
-	return ask("Token: ", errNoToken)
+	token, err := ask("Token: ", errNoToken)
+
+	return strings.TrimSpace(token), err
 }
 
 // ask reads something secret from the terminal without showing it.
@@ -163,7 +165,7 @@ func ask(prompt string, missing error) (string, error) {
 		return "", fmt.Errorf("prompt: %w", errors.Join(err, printed))
 	}
 
-	return strings.TrimSpace(string(text)), nil
+	return string(text), nil
 }
 
 type eventPrinter struct {
