@@ -10,4 +10,4 @@ extra:
 screens:
 	CGO_ENABLED=0 GOOS=linux go build -o dist/screens/hookhold ./cmd/hookhold
 	docker run --rm --ipc=host --volume "$(CURDIR):/project:ro" --volume "$(CURDIR)/dist/screens:/work" $(PLAYWRIGHT) \
-		sh -c 'cd /work && npm install --silent --no-audit --no-fund playwright@1.65.2 axe-core@4.12.2 && node /project/scripts/screens.mjs /work/hookhold /work /work/shots'
+		sh -c 'cd /work && npm install --silent --no-audit --no-fund playwright@1.65.2 axe-core@4.14.1 && node /project/scripts/screens.mjs /work/hookhold /work /work/shots'

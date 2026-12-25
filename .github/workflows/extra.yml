@@ -1,0 +1,51 @@
+name: extra
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - cmd/**
+      - internal/**
+      - scripts/**
+      - project.mk
+      - .github/workflows/extra.yml
+  schedule:
+    - cron: "41 4 * * 2"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: extra-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extra:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: |
+          sudo mkdir /mnt/small
+          sudo mount -t tmpfs -o "size=16m,uid=$(id -u)" tmpfs /mnt/small
+      - run: make extra
+        env:
+          HOOKHOLD_SMALL_DISK: /mnt/small
+  screens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: .go-version
+          cache: false
+      - run: make screens
