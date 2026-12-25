@@ -1,0 +1,328 @@
+// Package forward sends stored webhooks to the targets that have an address.
+package forward
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"math/rand/v2"
+	"net"
+	"net/http"
+	"net/url"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/semaphore"
+
+	"github.com/umpty/hookhold/internal/guard"
+	"github.com/umpty/hookhold/internal/store"
+)
+
+const (
+	atOnce         = 4
+	bodyMemory     = 64 << 20
+	attemptTime    = 30 * time.Second
+	stopTime       = 5 * time.Second
+	noteEvery      = time.Second
+	recheck        = time.Minute
+	afterTrouble   = time.Second
+	answerBytes    = 4 << 10
+	answerHeader   = 64 << 10
+	idleTime       = 30 * time.Second
+	idlePerHost    = atOnce
+	handshakeTime  = 10 * time.Second
+	continuingTime = time.Second
+)
+
+// Forwarder calls targets.
+type Forwarder struct {
+	store   *store.Store
+	log     *slog.Logger
+	now     func() time.Time
+	memory  *semaphore.Weighted
+	clients map[bool]*http.Client
+}
+
+// New makes a forwarder.
+func New(storage *store.Store, log *slog.Logger, now func() time.Time) *Forwarder {
+	return &Forwarder{
+		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory),
+		clients: map[bool]*http.Client{false: client(guard.Public), true: client(guard.Internal)},
+	}
+}
+
+func client(reach guard.Reach) *http.Client {
+	return &http.Client{
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		Transport: &http.Transport{
+			// A proxy from the environment would connect in our place, and nobody would check where to.
+			Proxy:                  nil,
+			DialContext:            guard.Dialer(reach).DialContext,
+			ForceAttemptHTTP2:      true,
+			DisableCompression:     true,
+			MaxIdleConnsPerHost:    idlePerHost,
+			IdleConnTimeout:        idleTime,
+			TLSHandshakeTimeout:    handshakeTime,
+			ExpectContinueTimeout:  continuingTime,
+			MaxResponseHeaderBytes: answerHeader,
+		},
+	}
+}
+
+// Run works until the context ends. What is on its way then gets a few seconds to arrive.
+func (f *Forwarder) Run(ctx context.Context) {
+	var workers sync.WaitGroup
+
+	defer workers.Wait()
+
+	known := map[int64]bool{}
+
+	for {
+		queued := f.store.Queued.Next()
+
+		targets, err := f.store.ActiveTargets(ctx)
+		if err != nil && ctx.Err() == nil {
+			f.log.Error("targets are not read", "error", err)
+		}
+
+		for index := range targets {
+			id := targets[index].ID
+			if !known[id] {
+				known[id] = true
+
+				workers.Go(func() { f.work(ctx, id) })
+			}
+		}
+
+		if !sleep(ctx, recheck, queued) {
+			return
+		}
+	}
+}
+
+// sleep waits for a time or for one of the signals. It returns false when the context ends first.
+func sleep(ctx context.Context, duration time.Duration, signal <-chan struct{}) bool {
+	timer := time.NewTimer(max(duration, 0))
+	defer timer.Stop()
+
+	select {
+	case <-timer.C:
+	case <-signal:
+	case <-ctx.Done():
+		return false
+	}
+
+	return ctx.Err() == nil
+}
+
+// line is the queue of one target. Only its worker changes it.
+type line struct {
+	id      int64
+	running map[int64]bool
+	ended   chan int64
+	calls   sync.WaitGroup
+}
+
+// work looks after one target until it is deleted.
+func (f *Forwarder) work(ctx context.Context, id int64) {
+	line := &line{id: id, running: map[int64]bool{}, ended: make(chan int64)}
+	calling, cut := context.WithCancel(context.WithoutCancel(ctx))
+
+	defer cut()
+	defer func() { f.finish(line, cut) }()
+
+	for {
+		queued := f.store.Queued.Next()
+
+		next, err := f.startDue(ctx, calling, line)
+
+		switch {
+		case errors.Is(err, store.ErrNotFound):
+			return
+		case err != nil && ctx.Err() == nil:
+			f.log.Error("the queue is not read", "target", id, "error", err)
+
+			next = f.now().Add(afterTrouble)
+		}
+
+		wait := recheck
+		if !next.IsZero() {
+			wait = min(wait, next.Sub(f.now()))
+		}
+
+		timer := time.NewTimer(max(wait, 0))
+
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+
+			return
+		case ended := <-line.ended:
+			delete(line.running, ended)
+		case <-queued:
+		case <-timer.C:
+		}
+
+		timer.Stop()
+	}
+}
+
+// finish waits for the calls that are under way, and cuts them when they take too long.
+func (*Forwarder) finish(line *line, cut context.CancelFunc) {
+	timer := time.AfterFunc(stopTime, cut)
+	defer timer.Stop()
+
+	done := make(chan struct{})
+
+	go func() {
+		line.calls.Wait()
+		close(done)
+	}()
+
+	for {
+		select {
+		case <-line.ended:
+		case <-done:
+			return
+		}
+	}
+}
+
+// startDue starts what is due and returns when the next one is.
+func (f *Forwarder) startDue(ctx, calling context.Context, line *line) (time.Time, error) {
+	target, err := f.store.Target(ctx, line.id)
+	if err != nil || target.Paused {
+		return time.Time{}, err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	limit := atOnce
+	if target.KeepOrder {
+		limit = 1
+	}
+
+	if len(line.running) >= limit {
+		return time.Time{}, nil
+	}
+
+	due, next, err := f.store.Due(ctx, &target, atOnce+len(line.running))
+
+	for _, one := range due {
+		if len(line.running) >= limit {
+			return time.Time{}, nil
+		}
+
+		if line.running[one.ID] {
+			continue
+		}
+
+		line.running[one.ID] = true
+
+		line.calls.Go(func() {
+			f.deliver(calling, &target, one)
+			line.ended <- one.ID
+		})
+	}
+
+	return next, err //nolint:wrapcheck // the storage says what it was doing
+}
+
+func (f *Forwarder) deliver(ctx context.Context, target *store.Target, pending store.Pending) {
+	weight := min(pending.Size, bodyMemory)
+	if err := f.memory.Acquire(ctx, weight); err != nil {
+		return
+	}
+
+	defer f.memory.Release(weight)
+
+	delivery, err := f.store.Delivery(ctx, pending.ID)
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) && ctx.Err() == nil {
+			f.log.Error("a webhook is not read", "target", target.ID, "error", err)
+		}
+
+		return
+	}
+
+	attempt, after := f.call(ctx, target, &delivery)
+
+	if ctx.Err() != nil && attempt.Error != "" {
+		// The server stops. The webhook still waits and is sent again after the next start.
+		return
+	}
+
+	f.note(ctx, target, &delivery, attempt, after)
+}
+
+// note writes the result down, and does not give up. The webhook would be sent again and again otherwise.
+func (f *Forwarder) note(ctx context.Context, target *store.Target, delivery *store.Delivery, attempt *store.Attempt, after time.Duration) {
+	outcome := Plan(f.now(), delivery.Tries, attempt, after, rand.Float64()) //nolint:gosec // it only spreads the load
+	if outcome.State == store.Failed {
+		f.log.Warn("a webhook was given up", "target", target.ID, "request", delivery.UID, "reason", attempt.Error)
+	}
+
+	for {
+		err := f.store.Finish(context.WithoutCancel(ctx), delivery.ID, attempt, outcome)
+		if err == nil {
+			return
+		}
+
+		f.log.Error("the result of an attempt is not written down", "target", target.ID, "request", delivery.UID, "error", err)
+
+		if !sleep(ctx, noteEvery, nil) {
+			return
+		}
+	}
+}
+
+func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *store.Delivery) (*store.Attempt, time.Duration) {
+	started := f.now()
+	attempt := &store.Attempt{StartedAt: started}
+
+	ctx, cancel := context.WithTimeout(ctx, attemptTime)
+	defer cancel()
+
+	request, err := build(ctx, target, delivery)
+	if err != nil {
+		attempt.Error = err.Error()
+
+		return attempt, 0
+	}
+
+	clocked := time.Now()
+	response, err := f.clients[target.Internal].Do(request)
+	attempt.Duration = time.Since(clocked)
+
+	if err != nil {
+		attempt.Error = Reason(err)
+
+		return attempt, 0
+	}
+
+	attempt.Status = response.StatusCode
+	attempt.Error = Judge(response.StatusCode)
+	attempt.Answer, err = io.ReadAll(io.LimitReader(response.Body, answerBytes))
+
+	if err = errors.Join(err, response.Body.Close()); err != nil {
+		f.log.Debug("an answer broke off", "target", target.ID, "error", err)
+	}
+
+	return attempt, retryAfter(response.Header, started)
+}
+
+// Reason says why a call failed, without the address, because that can hold a secret.
+func Reason(err error) string {
+	if outer, ok := errors.AsType[*url.Error](err); ok {
+		err = outer.Err
+	}
+
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "no answer in time"
+	}
+
+	if inner, ok := errors.AsType[*net.OpError](err); ok && (errors.Is(err, guard.ErrInternal) || errors.Is(err, guard.ErrNever)) {
+		return inner.Err.Error()
+	}
+
+	return err.Error()
+}

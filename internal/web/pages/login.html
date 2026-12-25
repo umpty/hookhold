@@ -1,0 +1,15 @@
+{{define "content"}}
+      <h1>{{.Title}}</h1>
+      <form class="form" method="post" action="/login">
+        <input type="hidden" name="to" value="{{.Data.To}}">
+        <div class="field">
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required autofocus
+            {{- if .Data.Error}} aria-invalid="true" aria-describedby="password-error"{{end}}>
+          {{- if .Data.Error}}
+          <p class="error" id="password-error" role="alert">{{.Data.Error}}</p>
+          {{- end}}
+        </div>
+        <button class="button primary">Sign in</button>
+      </form>
+{{end}}

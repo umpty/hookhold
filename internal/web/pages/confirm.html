@@ -1,0 +1,11 @@
+{{define "content"}}
+      <h1>{{plain .Title}}</h1>
+      <p>{{.Data.Text}}</p>
+      <form class="actions" method="post" action="{{.Data.Path}}">
+        {{- range .Data.Fields}}
+        <input type="hidden" name="{{.Name}}" value="{{.Value}}">
+        {{- end}}
+        <button class="button{{if eq .Data.Do "Replay"}} primary{{else}} danger{{end}}">{{.Data.Do}}</button>
+        <a class="button" href="{{.Data.Back}}">Cancel</a>
+      </form>
+{{end}}

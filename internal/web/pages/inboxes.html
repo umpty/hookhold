@@ -1,0 +1,30 @@
+{{define "content"}}
+      <div class="head">
+        <h1>Inboxes</h1>
+        <a class="button primary" href="/inboxes/new">New inbox</a>
+      </div>
+      <section data-live aria-label="List">
+        {{- if .Data}}
+        <table>
+          <thead>
+            <tr><th>Name</th><th>Last request</th><th class="number">Waiting</th><th class="number">Failed</th><th class="number">Bad signature</th><th class="number">Refused</th></tr>
+          </thead>
+          <tbody>
+            {{- range .Data}}
+            {{- $refused := 0}}{{range .Refused}}{{$refused = add $refused .Count}}{{end}}
+            <tr>
+              <td class="long"><a id="i-{{.ID}}" href="/inboxes/{{.ID}}">{{plain .Name}}</a></td>
+              <td class="short">{{if .LastAt.IsZero}}<span class="muted">None</span>{{else}}{{template "time" .LastAt}}{{end}}</td>
+              <td class="short number" data-label="Waiting">{{if .Waiting}}<a class="wait" href="/?inbox={{.ID}}&amp;show=waiting">{{.Waiting}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Failed">{{if .Failed}}<a class="bad" href="/?inbox={{.ID}}&amp;show=failed">{{.Failed}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Bad signature">{{if .Unsigned}}<a class="bad" href="/?inbox={{.ID}}&amp;show=unsigned">{{.Unsigned}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Refused">{{if $refused}}<a class="bad" href="/inboxes/{{.ID}}#refused">{{$refused}}</a>{{else}}0{{end}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <p>No inboxes yet.</p>
+        {{- end}}
+      </section>
+{{end}}

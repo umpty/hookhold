@@ -1,0 +1,105 @@
+{{define "content"}}
+{{- $request := .Data.Request}}
+{{- $show := ""}}{{if .Data.Revealed}}{{$show = "&show=all"}}{{end}}
+      <h1 class="code">{{plain $request.Method}} {{with path $request.Path}}{{template "spans" .}}{{else}}/{{end}}</h1>
+      <dl class="facts">
+        <dt>Received</dt><dd>{{template "time" $request.ReceivedAt}}</dd>
+        <dt>Inbox</dt><dd><a href="/inboxes/{{$request.InboxID}}">{{plain $request.InboxName}}</a></dd>
+        <dt>From</dt><dd>{{plain $request.Sender}}</dd>
+        <dt>Signature</dt><dd>{{template "signature" $request.Signature}}{{with .Data.Now}}, with the present settings {{template "signature" .}}{{end}}</dd>
+        {{- if $request.Event}}
+        <dt>Event</dt><dd class="code">{{template "spans" (visible $request.Event)}}</dd>
+        {{- end}}
+        {{- if $request.Repeats}}
+        <dt>Repeat of</dt><dd class="code"><a href="/requests/{{$request.Repeats}}">{{$request.Repeats}}</a></dd>
+        {{- end}}
+        <dt>Identifier</dt><dd class="code">{{$request.UID}}</dd>
+      </dl>
+      {{- if or .Data.Deliveries .Data.Targets}}
+      <section id="deliveries" data-live>
+        <div class="head">
+          <h2>Deliveries</h2>
+          {{- if .Data.Targets}}
+          <form class="actions" method="post" action="/replay">
+            <input type="hidden" name="uid" value="{{$request.UID}}">
+            <input type="hidden" name="from" value="request">
+            <label for="target">Replay to</label>
+            <select id="target" name="target" class="short">
+              {{- range .Data.Targets}}
+              <option value="{{.ID}}">{{plain .Name}}</option>
+              {{- end}}
+            </select>
+            <button class="button" id="replay">Replay</button>
+          </form>
+          {{- end}}
+        </div>
+        {{- if .Data.Deliveries}}
+        <table>
+          <thead><tr><th>Target</th><th>State</th><th>Attempts</th></tr></thead>
+          <tbody>
+            {{- range .Data.Deliveries}}
+            <tr>
+              <td class="long">{{if .TargetGone}}{{plain .Target}} <span class="muted">deleted</span>{{else}}<a id="d-{{.ID}}" href="/targets/{{.TargetID}}">{{plain .Target}}</a>{{end}}{{if .Replay}} <span class="muted">replay</span>{{end}}</td>
+              <td class="short">{{template "state" .State}}
+                {{- if and (eq .State "waiting") .Paused}}, target paused
+                {{- else if and (eq .State "waiting") .Attempts}}, next at {{template "time" .NextAt}}{{end}}</td>
+              <td class="wide">
+                {{- if .Attempts}}
+                <ol class="attempts" reversed>
+                  {{- range .Attempts}}
+                  <li>{{template "time" .StartedAt}}, {{if .Status}}{{.Status}}{{if .Error}} {{end}}{{end}}{{if .Error}}<span class="bad">{{plain .Error}}</span>{{end}}, {{lasting .Duration}}
+                    {{- if .Answer}}
+                    <details><summary>Answer</summary><pre class="code">{{template "spans" (answer .Answer)}}</pre></details>
+                    {{- end}}</li>
+                  {{- end}}
+                </ol>
+                {{- else}}<span class="muted">None</span>{{end}}</td>
+            </tr>
+            {{- end}}
+          </tbody>
+        </table>
+        {{- else}}
+        <p>Not sent anywhere.</p>
+        {{- end}}
+      </section>
+      {{- end}}
+      <section class="panel" aria-labelledby="body-title">
+        <div class="panel-bar">
+          <h2 id="body-title">Body, {{size $request.Size}}</h2>
+          <div>
+            {{- $kind := .Data.Body.Kind}}
+            {{- if $request.Size}}
+            {{- range .Data.Body.Kinds}}
+            <a href="?view={{.}}{{$show}}"{{if eq . $kind}} aria-current="true"{{end}}>{{if eq . "json"}}JSON{{else if eq . "text"}}Text{{else}}Bytes{{end}}</a>
+            {{- end}}
+            <a href="/requests/{{$request.UID}}/body" download>Download</a>
+            {{- end}}
+          </div>
+        </div>
+        {{- if $request.Size}}
+        <pre tabindex="0"{{if eq $kind "hex"}} class="fixed"{{end}}>{{template "spans" .Data.Body.Text}}</pre>
+        {{- if .Data.Body.Cut}}
+        <div class="panel-bar"><span>The first {{.Data.Body.Cut}} bytes</span></div>
+        {{- end}}
+        {{- end}}
+      </section>
+      <section class="panel" aria-labelledby="head-title">
+        <div class="panel-bar">
+          <h2 id="head-title">Head</h2>
+          <div>
+            {{- if .Data.Hidden}}
+            <a href="?view={{$kind}}&amp;show=all">Show hidden values</a>
+            {{- else if .Data.Revealed}}
+            <a href="?view={{$kind}}">Hide values</a>
+            {{- end}}
+            <a href="/requests/{{$request.UID}}/raw" download>Download request</a>
+          </div>
+        </div>
+        <dl class="head-lines">
+          <dd class="line">{{template "spans" .Data.Line}}</dd>
+          {{- range .Data.Headers}}
+          <dt>{{template "spans" .Name}}</dt><dd>{{if .Hidden}}<span class="hidden">hidden</span>{{else}}{{template "spans" .Value}}{{end}}</dd>
+          {{- end}}
+        </dl>
+      </section>
+{{end}}
