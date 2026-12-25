@@ -47,7 +47,7 @@ type TargetState struct {
 	Failed  int64
 	// NextAt is when the next attempt is due.
 	NextAt time.Time
-	// LastAt and LastError describe the latest attempt.
+	// LastAt and LastError describe the latest attempt. The error is empty when it succeeded.
 	LastAt    time.Time
 	LastError string
 }
@@ -143,7 +143,7 @@ func (s *Store) Targets(ctx context.Context, inboxID int64) ([]TargetState, erro
 	rows, err := s.read.QueryContext(ctx, "SELECT "+targetColumns+`,
 		(SELECT count(*) FROM deliveries WHERE target_id = t.id AND state = 'waiting'),
 		(SELECT count(*) FROM deliveries WHERE target_id = t.id AND state = 'failed' AND current = 1),
-		coalesce((SELECT min(next_at) FROM deliveries WHERE target_id = t.id AND state = 'waiting'), 0)
+		coalesce((SELECT min(next_at) FROM deliveries WHERE target_id = t.id AND state = 'waiting'), 0), last_at, last_error
 		FROM targets t WHERE inbox_id = ? AND deleted = 0 ORDER BY name COLLATE NOCASE, id`, inboxID)
 	if err != nil {
 		return nil, wrap("targets", err)
@@ -151,15 +151,19 @@ func (s *Store) Targets(ctx context.Context, inboxID int64) ([]TargetState, erro
 
 	return collectRows(rows, func(scan func(...any) error) (TargetState, error) {
 		var (
-			state TargetState
-			next  int64
+			state      TargetState
+			next, last int64
 		)
 
-		target, err := scanTarget(scan, &state.Waiting, &state.Failed, &next)
+		target, err := scanTarget(scan, &state.Waiting, &state.Failed, &next, &last, &state.LastError)
 		state.Target = target
 
 		if next > 0 {
 			state.NextAt = fromStamp(next)
+		}
+
+		if last > 0 {
+			state.LastAt = fromStamp(last)
 		}
 
 		return state, err

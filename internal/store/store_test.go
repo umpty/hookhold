@@ -121,7 +121,12 @@ func (f *fixture) due(t *testing.T, target *store.Target) []int64 {
 	due, _, err := f.Due(t.Context(), target, 1000)
 	assert.OK(t, err)
 
-	return due
+	ids := make([]int64, 0, len(due))
+	for _, one := range due {
+		ids = append(ids, one.ID)
+	}
+
+	return ids
 }
 
 func (f *fixture) finish(t *testing.T, id int64, state store.State, after time.Duration) {
@@ -585,7 +590,7 @@ func TestChangesTargets(t *testing.T) {
 	assert.Equal(t, "target", assert.Must(fixture.Target(ctx, target.ID))(t), target)
 	assert.Equal(t, "active targets, one is paused", len(assert.Must(fixture.ActiveTargets(ctx))(t)), 0)
 	assert.Equal(t, "states", assert.Must(fixture.Targets(ctx, fixture.inbox.ID))(t),
-		[]store.TargetState{{Target: target, Waiting: 1, NextAt: fixture.clock.Now()}})
+		[]store.TargetState{{Target: target, Waiting: 1, NextAt: fixture.clock.Now(), LastAt: fixture.clock.Now(), LastError: "no"}})
 
 	assert.OK(t, fixture.SkipWaiting(ctx, target.ID))
 	assert.Equal(t, "due after skipping", len(fixture.due(t, &target)), 0)

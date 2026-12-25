@@ -32,6 +32,8 @@ type Delivery struct {
 	Tries int
 	// Attempt numbers the attempts of this delivery from one.
 	Attempt int
+	// Replay is set when the owner sent it again.
+	Replay bool
 }
 
 // Attempt is one call of a target.
@@ -66,30 +68,43 @@ type DeliveryState struct {
 	Attempts   []Attempt
 }
 
+// Pending is a delivery that can start.
+type Pending struct {
+	ID int64
+	// Size is the size of the body.
+	Size int64
+}
+
 // Due returns deliveries of a target that can start now, and when the next one after them is due.
 // With KeepOrder that is at most the first one that waits.
-func (s *Store) Due(ctx context.Context, target *Target, limit int) (due []int64, next time.Time, err error) {
+func (s *Store) Due(ctx context.Context, target *Target, limit int) (due []Pending, next time.Time, err error) {
+	const query = `SELECT d.id, r.size, d.next_at FROM deliveries d JOIN requests r ON r.id = d.request_id
+		WHERE d.target_id = ? AND d.state = 'waiting' ORDER BY `
+
 	now := stamp(s.options.Now())
-	query := "SELECT id, next_at FROM deliveries WHERE target_id = ? AND state = 'waiting' ORDER BY next_at, id LIMIT ?"
+	order := "d.next_at, d.id LIMIT ?"
 
 	if target.KeepOrder {
-		query, limit = "SELECT id, next_at FROM deliveries WHERE target_id = ? AND state = 'waiting' ORDER BY id LIMIT ?", 1
+		order, limit = "d.id LIMIT ?", 1
 	}
 
-	rows, err := s.read.QueryContext(ctx, query, target.ID, limit)
+	rows, err := s.read.QueryContext(ctx, query+order, target.ID, limit)
 	if err != nil {
 		return nil, next, wrap("queue", err)
 	}
 
 	_, err = collectRows(rows, func(scan func(...any) error) (struct{}, error) {
-		var id, at int64
+		var (
+			one Pending
+			at  int64
+		)
 
-		failure := scan(&id, &at)
+		failure := scan(&one.ID, &one.Size, &at)
 
 		switch {
 		case failure != nil:
 		case at <= now:
-			due = append(due, id)
+			due = append(due, one)
 		case next.IsZero():
 			next = fromStamp(at)
 		}
@@ -107,11 +122,11 @@ func (s *Store) Delivery(ctx context.Context, id int64) (Delivery, error) {
 		received int64
 	)
 
-	err := s.read.QueryRowContext(ctx, `SELECT d.id, r.uid, r.method, r.path, r.received_at, d.tries, c.head, c.body,
+	err := s.read.QueryRowContext(ctx, `SELECT d.id, r.uid, r.method, r.path, r.received_at, d.tries, d.replay, c.head, c.body,
 		(SELECT count(*) + 1 FROM attempts WHERE delivery_id = d.id)
 		FROM deliveries d JOIN requests r ON r.id = d.request_id JOIN contents c ON c.request_id = r.id
 		WHERE d.id = ? AND d.state = 'waiting'`, id).Scan(&delivery.ID, &delivery.UID, &delivery.Method, &delivery.Path, &received,
-		&delivery.Tries, &delivery.Head, &delivery.Body, &delivery.Attempt)
+		&delivery.Tries, &delivery.Replay, &delivery.Head, &delivery.Body, &delivery.Attempt)
 	delivery.ReceivedAt = fromStamp(received)
 
 	return delivery, wrap("delivery", err)
@@ -133,6 +148,12 @@ func (s *Store) Finish(ctx context.Context, id int64, attempt *Attempt, outcome 
 
 		_, err = transaction.ExecContext(ctx, `UPDATE deliveries SET state = ?1, tries = tries + 1, next_at = ?2
 			WHERE id = ?3 AND (state = 'waiting' OR ?1 = 'delivered')`, string(outcome.State), stamp(outcome.NextAt), id)
+		if err != nil {
+			return wrap("note outcome", err)
+		}
+
+		_, err = transaction.ExecContext(ctx, `UPDATE targets SET last_at = ?, last_error = ?
+			WHERE id = (SELECT target_id FROM deliveries WHERE id = ?)`, stamp(attempt.StartedAt), attempt.Error, id)
 
 		return wrap("note outcome", err)
 	})
