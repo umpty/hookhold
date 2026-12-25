@@ -52,7 +52,7 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 		}
 	}))
 	t.Cleanup(app.Close)
-	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{"name": {"App"}, "url": {app.URL}, "internal": {"yes"}})
+	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{nameKey: {"App"}, "url": {app.URL}, "internal": {"yes"}})
 
 	for number := range 1000 {
 		body := strconv.Itoa(number) + strings.Repeat("x", piece)

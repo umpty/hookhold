@@ -20,7 +20,10 @@ import (
 	"github.com/umpty/hookhold/internal/store"
 )
 
-const samplePath = "/x?y"
+const (
+	samplePath   = "/x?y"
+	sampleTarget = "App"
+)
 
 type clock struct {
 	mutex sync.Mutex
@@ -101,7 +104,7 @@ func signed(result signature.Result) func(*store.Arrival) {
 func (f *fixture) target(t *testing.T, change ...func(*store.Target)) store.Target {
 	t.Helper()
 
-	target := store.Target{InboxID: f.inbox.ID, Name: "App", Kind: store.Address, URL: "https://example.com"}
+	target := store.Target{InboxID: f.inbox.ID, Name: sampleTarget, Kind: store.Address, URL: "https://example.com"}
 	for _, one := range change {
 		one(&target)
 	}
@@ -485,7 +488,7 @@ func TestNotesAttempts(t *testing.T) {
 	attempt := store.Attempt{StartedAt: fixture.clock.Now(), Status: 500, Error: "no", Answer: []byte("a")}
 	states := assert.Must(fixture.Deliveries(t.Context(), failed[0].ID))(t)
 	assert.Equal(t, "deliveries", states, []store.DeliveryState{{
-		ID: id, Target: "App", TargetID: target.ID, Kind: store.Address, State: store.Failed,
+		ID: id, Target: sampleTarget, TargetID: target.ID, Kind: store.Address, State: store.Failed,
 		NextAt: fixture.clock.Now(), CreatedAt: fixture.clock.Now(), Attempts: []store.Attempt{attempt, attempt},
 	}})
 }
@@ -1085,7 +1088,7 @@ func TestOpensEveryFormat(t *testing.T) {
 
 			deliveries := assert.Must(opened.Deliveries(t.Context(), request.ID))(t)
 			assert.True(t, "the delivery failed once and still waits",
-				len(deliveries) == 1 && deliveries[0].State == store.Waiting && len(deliveries[0].Attempts) == 1 && deliveries[0].Target == "App")
+				len(deliveries) == 1 && deliveries[0].State == store.Waiting && len(deliveries[0].Attempts) == 1 && deliveries[0].Target == sampleTarget)
 			assert.Equal(t, "password", assert.Must(opened.Password(t.Context()))(t), "example")
 			assert.OK(t, opened.Close())
 		}

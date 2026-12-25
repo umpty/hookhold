@@ -33,13 +33,13 @@ import (
 const (
 	patience = 2 * time.Minute
 	phrase   = "a quiet lamp in june"
-	windows  = "windows"
 	serving  = "serve"
 	waiting  = "listen"
 	changing = "password"
 	dataFlag = "--data"
 	portFlag = "--listen"
 	program  = "http://localhost"
+	nameKey  = "name"
 )
 
 // One program at a time: they all write their coverage to the same file, and two at once get in each other's way.
@@ -148,7 +148,7 @@ func TestStopsQuietlyWhenOutputIsClosed(t *testing.T) {
 	command.Stderr = &stderr
 
 	err = run(command)
-	if runtime.GOOS == windows {
+	if runtime.GOOS == "windows" {
 		check(t, err)
 	} else if !killedBy(err, syscall.SIGPIPE) {
 		t.Errorf("run: %v, want %v", err, syscall.SIGPIPE)
@@ -337,7 +337,7 @@ func settle(t *testing.T, running *server, data string) *owner {
 	code := pattern.FindStringSubmatch(running.notes.String())[2]
 	submit(t, owner.client, running.pages+"/setup", url.Values{"code": {code}, changing: {phrase}})
 
-	page := submit(t, owner.client, running.pages+"/inboxes", url.Values{"name": {"Shop"}}).body
+	page := submit(t, owner.client, running.pages+"/inboxes", url.Values{nameKey: {"Shop"}}).body
 
 	owner.path = regexp.MustCompile(`/in/[a-z0-9]+`).FindString(page)
 	if owner.path == "" {
@@ -530,7 +530,7 @@ func TestPassesWebhooksOnToAProgram(t *testing.T) {
 	data := t.TempDir()
 	running := serve(t, data)
 	owner := settle(t, running, data)
-	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{"name": {"Laptop"}, "kind": {"connection"}})
+	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{nameKey: {"Laptop"}, "kind": {"connection"}})
 
 	page := submit(t, owner.client, running.pages+"/targets/1/token", nil).body
 	token := regexp.MustCompile(`id="token-text">([^<]+)<`).FindStringSubmatch(page)[1]
@@ -742,7 +742,7 @@ var built = sync.OnceValues(func() (string, error) {
 	}
 
 	binary := filepath.Join(directory, "hookhold")
-	if runtime.GOOS == windows {
+	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
 
