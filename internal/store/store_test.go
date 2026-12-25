@@ -991,3 +991,56 @@ func TestSaysWhenTheDirectoryCannotBeUsed(t *testing.T) {
 		t.Error("a directory below a file was opened")
 	}
 }
+
+func TestEveryCallSaysWhenTheDatabaseIsGone(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	target := fixture.target(t)
+	ctx := t.Context()
+	assert.OK(t, fixture.Close())
+
+	for name, do := range map[string]func() error{
+		"Ready":          func() error { return fixture.Ready(ctx) },
+		"Usage":          func() error { _, err := fixture.Usage(ctx); return err },
+		"Backup":         func() error { return fixture.Backup(ctx, filepath.Join(t.TempDir(), "x")) },
+		"CreateInbox":    func() error { _, err := fixture.CreateInbox(ctx, "x", signature.Scheme{}); return err },
+		"UpdateInbox":    func() error { return fixture.UpdateInbox(ctx, &fixture.inbox) },
+		"DeleteInbox":    func() error { return fixture.DeleteInbox(ctx, 1) },
+		"InboxByKey":     func() error { _, err := fixture.InboxByKey(ctx, "x"); return err },
+		"Inboxes":        func() error { _, err := fixture.Inboxes(ctx); return err },
+		"Refuse":         func() error { return fixture.Refuse(ctx, 1, "x", 1) },
+		"ForgetRefusals": func() error { return fixture.ForgetRefusals(ctx, 1) },
+		"CreateTarget":   func() error { _, err := fixture.CreateTarget(ctx, &target); return err },
+		"UpdateTarget":   func() error { return fixture.UpdateTarget(ctx, &target) },
+		"DeleteTarget":   func() error { return fixture.DeleteTarget(ctx, 1) },
+		"Target":         func() error { _, err := fixture.Target(ctx, 1); return err },
+		"TargetByToken":  func() error { _, err := fixture.TargetByToken(ctx, "x"); return err },
+		"NewToken":       func() error { _, err := fixture.NewToken(ctx, 1); return err },
+		"Targets":        func() error { _, err := fixture.Targets(ctx, 1); return err },
+		"ActiveTargets":  func() error { _, err := fixture.ActiveTargets(ctx); return err },
+		"List":           func() error { _, err := fixture.List(ctx, store.Filter{}, 0, 1); return err },
+		"search":         func() error { _, err := fixture.List(ctx, store.Filter{Text: "x"}, 9, 1); return err },
+		"Request":        func() error { _, err := fixture.Request(ctx, "x"); return err },
+		"Content":        func() error { _, err := fixture.Content(ctx, 1); return err },
+		"Newest":         func() error { _, err := fixture.Newest(ctx); return err },
+		"Due":            func() error { _, _, err := fixture.Due(ctx, &target, 1); return err },
+		"Delivery":       func() error { _, err := fixture.Delivery(ctx, 1); return err },
+		"Finish":         func() error { return fixture.Finish(ctx, 1, &store.Attempt{}, store.Outcome{}) },
+		"RetryNow":       func() error { return fixture.RetryNow(ctx, 1) },
+		"SkipWaiting":    func() error { return fixture.SkipWaiting(ctx, 1) },
+		"Replay":         func() error { _, err := fixture.Replay(ctx, []string{"x"}, 1); return err },
+		"ReplayAll":      func() error { _, err := fixture.ReplayAll(ctx, store.Filter{}, 1, 1); return err },
+		"Count":          func() error { _, err := fixture.Count(ctx, store.Filter{}, 1); return err },
+		"Deliveries":     func() error { _, err := fixture.Deliveries(ctx, 1); return err },
+		"Clean":          func() error { _, err := fixture.Clean(ctx, fixture.clock.Now()); return err },
+		"Password":       func() error { _, err := fixture.Password(ctx); return err },
+		"SetPassword":    func() error { return fixture.SetPassword(ctx, "x") },
+		"NewSession":     func() error { _, err := fixture.NewSession(ctx); return err },
+		"UseSession":     func() error { _, err := fixture.UseSession(ctx, "x"); return err },
+		"EndSession":     func() error { return fixture.EndSession(ctx, "x") },
+	} {
+		err := do()
+		assert.True(t, name+" fails", err != nil && !errors.Is(err, store.ErrNotFound))
+	}
+}
