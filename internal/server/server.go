@@ -18,6 +18,7 @@ import (
 
 	"github.com/umpty/hookhold/internal/forward"
 	"github.com/umpty/hookhold/internal/intake"
+	"github.com/umpty/hookhold/internal/link"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/web"
 	"github.com/umpty/hookhold/internal/wire"
@@ -47,6 +48,7 @@ type Server struct {
 
 	store  *store.Store
 	intake *intake.Intake
+	hub    *link.Hub
 	web    *web.Web
 
 	draining chan struct{}
@@ -85,9 +87,11 @@ func (s *Server) run(ctx context.Context) error {
 		Body: s.settings.MaxBody, Rate: s.settings.Rate, Memory: max(bodyMemory, bodyShare*s.settings.MaxBody),
 	}, s.log, s.now)
 
+	s.hub = link.NewHub(s.store, s.log, s.now)
+
 	s.web, err = web.New(s.store, web.Options{
 		URL: s.settings.Admin, Public: s.settings.Public, Keep: s.settings.Keep, Version: s.version, SetupCode: code,
-		Log: s.log, Now: s.now,
+		Log: s.log, Now: s.now, Connected: s.hub.Connected,
 	})
 	if err != nil {
 		return fmt.Errorf("pages: %w", err)
@@ -167,13 +171,14 @@ func (s *Server) route(rest http.Handler) http.Handler {
 	others := s.health(rest)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if strings.HasPrefix(request.URL.Path, intake.Prefix) {
+		switch {
+		case strings.HasPrefix(request.URL.Path, intake.Prefix):
 			s.intake.ServeHTTP(writer, request)
-
-			return
+		case strings.HasPrefix(request.URL.Path, link.Prefix):
+			s.hub.ServeHTTP(writer, request)
+		default:
+			others.ServeHTTP(writer, request)
 		}
-
-		others.ServeHTTP(writer, request)
 	})
 }
 
@@ -240,6 +245,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 
 	work.Go(func() { s.intake.Run(background) })
 	work.Go(func() { forward.New(s.store, s.log, s.now).Run(forwarding) })
+	work.Go(func() { s.hub.Run(background) })
 	work.Go(func() { s.clean(background) })
 
 	failed := make(chan error, len(servers))
@@ -262,6 +268,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 	close(s.draining)
 	stopForwarding()
 	s.web.Stop()
+	s.hub.Stop()
 
 	ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), stopTime)
 	defer cancel()

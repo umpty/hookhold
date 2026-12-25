@@ -288,6 +288,12 @@ input[type="checkbox"] {
   accent-color: var(--color-accent);
 }
 
+form:has([value="connection"]:checked) .for-address,
+form:has(#provider [value=""]:checked) .for-signature,
+form:has(#provider):not(:has([value="standard"]:checked)) .for-standard {
+  display: none;
+}
+
 .check {
   display: flex;
   align-items: center;

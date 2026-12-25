@@ -41,6 +41,7 @@
 {{- define "reason"}}{{if eq . "expired"}}deleted by age before delivery{{else}}{{.}}{{end}}{{end}}
 {{- define "target"}}
   {{- if .Paused}}<span class="wait">Paused</span>
+  {{- else if eq .Kind "connection"}}{{if connected .}}<span class="good">Connected</span>{{else}}<span class="wait">Not connected</span>{{end}}
   {{- else if .LastError}}<span class="bad">Failing</span>
   {{- else if .LastAt.IsZero}}<span class="muted">Not used yet</span>
   {{- else}}<span class="good">Working</span>{{end}}

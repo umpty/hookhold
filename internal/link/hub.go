@@ -363,8 +363,9 @@ func (h *Hub) result(writer http.ResponseWriter, request *http.Request, target *
 		return
 	}
 
+	duration := min(max(time.Duration(report.Duration)*time.Millisecond, 0), leaseTime)
 	attempt := &store.Attempt{
-		StartedAt: report.StartedAt, Duration: max(time.Duration(report.Duration)*time.Millisecond, 0), Status: report.Status,
+		StartedAt: h.now().Add(-duration), Duration: duration, Status: report.Status,
 		Error: report.Error[:min(len(report.Error), longError)], Answer: report.Answer,
 	}
 	if attempt.Error == "" {

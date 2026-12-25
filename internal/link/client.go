@@ -307,7 +307,7 @@ func (c *Client) pass(ctx context.Context, delivery *store.Delivery, events chan
 	attempt, after := forward.Send(ctx, c.local, target, delivery)
 
 	report, err := json.Marshal(result{
-		Delivery: delivery.ID, StartedAt: attempt.StartedAt, Duration: attempt.Duration.Milliseconds(), Status: attempt.Status,
+		Delivery: delivery.ID, Duration: attempt.Duration.Milliseconds(), Status: attempt.Status,
 		Error: attempt.Error, Answer: attempt.Answer, RetryAfter: after.Milliseconds(),
 	})
 	if err != nil {

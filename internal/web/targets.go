@@ -27,6 +27,8 @@ type targetForm struct {
 	Field  string
 	Error  string
 	Saved  bool
+	// Token is only known right after it was made.
+	Token string
 }
 
 func targetPath(id int64) string { return "/targets/" + strconv.FormatInt(id, 10) }
@@ -53,13 +55,21 @@ func (w *Web) showNewTarget(writer http.ResponseWriter, request *http.Request) e
 
 func (w *Web) createTarget(writer http.ResponseWriter, request *http.Request) error {
 	form := &targetForm{Target: store.Target{InboxID: number(request), Kind: store.Address}}
+	if request.PostFormValue("kind") == string(store.Connection) {
+		form.Target.Kind = store.Connection
+	}
 
 	if err := readTarget(request, form); err != nil {
 		return w.showTargetForm(writer, request, http.StatusUnprocessableEntity, form)
 	}
 
-	if _, err := w.store.CreateTarget(request.Context(), &form.Target); err != nil {
+	created, err := w.store.CreateTarget(request.Context(), &form.Target)
+	if err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	if created.Kind == store.Connection {
+		return redirect(writer, request, targetPath(created.ID))
 	}
 
 	return redirect(writer, request, inboxPath(form.Target.InboxID)+"#targets")
@@ -75,15 +85,20 @@ func readTarget(request *http.Request, form *targetForm) error {
 	ticked := func(name string) bool { return request.PostFormValue(name) != "" }
 
 	form.Target.Name = onOneLine(request.PostFormValue("name"))
-	form.Target.URL = strings.TrimSpace(request.PostFormValue("url"))
-	form.Target.Internal = ticked("internal")
-	form.Target.PassPath = ticked("path")
 	form.Target.KeepOrder = ticked("order")
 	form.Target.SkipRepeats = ticked("repeats")
 
 	if err := checkName(form.Target.Name); err != nil {
 		return fail("name", err)
 	}
+
+	if form.Target.Kind == store.Connection {
+		return nil
+	}
+
+	form.Target.URL = strings.TrimSpace(request.PostFormValue("url"))
+	form.Target.Internal = ticked("internal")
+	form.Target.PassPath = ticked("path")
 
 	if err := checkTarget(&form.Target); err != nil {
 		return fail("url", err)
@@ -193,6 +208,21 @@ func (w *Web) pauseTarget(writer http.ResponseWriter, request *http.Request) err
 	}
 
 	return redirect(writer, request, targetPath(state.ID))
+}
+
+// newToken shows a new token once. The one before it stops working.
+func (w *Web) newToken(writer http.ResponseWriter, request *http.Request) error {
+	state, err := w.targetState(request)
+	if err != nil {
+		return err
+	}
+
+	token, err := w.store.NewToken(request.Context(), state.ID)
+	if err != nil {
+		return err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	return w.showTargetForm(writer, request, http.StatusOK, &targetForm{Target: state.Target, State: *state, Token: token})
 }
 
 func (w *Web) retryTarget(writer http.ResponseWriter, request *http.Request) error {

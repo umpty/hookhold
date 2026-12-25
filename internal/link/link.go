@@ -34,11 +34,10 @@ type message struct {
 
 // result is what the client reports about a delivery.
 type result struct {
-	Delivery   int64     `json:"delivery"`
-	StartedAt  time.Time `json:"started_at"`
-	Duration   int64     `json:"duration_ms"`
-	Status     int       `json:"status"`
-	Error      string    `json:"error"`
-	Answer     []byte    `json:"answer"`
-	RetryAfter int64     `json:"retry_after_ms"`
+	Delivery   int64  `json:"delivery"`
+	Duration   int64  `json:"duration_ms"`
+	Status     int    `json:"status"`
+	Error      string `json:"error"`
+	Answer     []byte `json:"answer"`
+	RetryAfter int64  `json:"retry_after_ms"`
 }

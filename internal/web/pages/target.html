@@ -1,6 +1,7 @@
 {{define "content"}}
 {{- $new := not .Data.Target.ID}}
 {{- $id := .Data.Target.ID}}
+{{- $connects := eq .Data.Target.Kind "connection"}}
       <h1>{{plain .Title}}</h1>
       <p>Inbox <a href="/inboxes/{{.Data.Inbox.ID}}">{{plain .Data.Inbox.Name}}</a></p>
       {{- if not $new}}
@@ -25,6 +26,20 @@
         </div>
       </section>
       {{- end}}
+      {{- if and $connects (not $new)}}
+      <section id="token">
+        <h2>Connection</h2>
+        {{- if .Data.Token}}
+        <dl class="facts">
+          <dt>Token, shown once</dt>
+          <dd class="address"><code class="code" id="token-text">{{.Data.Token}}</code><button class="button" type="button" data-copy="token-text" hidden>Copy</button></dd>
+          <dt>Command</dt>
+          <dd class="address"><code class="code" id="command-text">hookhold listen --server {{.Public}} http://localhost:3000</code><button class="button" type="button" data-copy="command-text" hidden>Copy</button></dd>
+        </dl>
+        {{- end}}
+        <form method="post" action="/targets/{{$id}}/token"><button class="button">New token</button></form>
+      </section>
+      {{- end}}
       <section>
         {{- if not $new}}
         <h2>Target</h2>
@@ -41,16 +56,27 @@
             <p class="error" id="name-error" role="alert">{{.Data.Error}}</p>
             {{- end}}
           </div>
+          {{- if $new}}
           <div class="field">
+            <label for="kind">Kind</label>
+            <select id="kind" name="kind">
+              <option value="address">Called at its address</option>
+              <option value="connection"{{if $connects}} selected{{end}}>Connects by itself</option>
+            </select>
+          </div>
+          {{- end}}
+          {{- if or $new (not $connects)}}
+          <div class="field for-address">
             <label for="url">Address</label>
-            <input id="url" name="url" type="url" maxlength="2000" autocomplete="off" spellcheck="false" required placeholder="https://" value="{{.Data.Target.URL}}"
+            <input id="url" name="url" type="url" maxlength="2000" autocomplete="off" spellcheck="false" placeholder="https://" value="{{.Data.Target.URL}}"
               {{- if eq .Data.Field "url"}} aria-invalid="true" aria-describedby="url-error"{{end}}>
             {{- if eq .Data.Field "url"}}
             <p class="error" id="url-error" role="alert">{{.Data.Error}}</p>
             {{- end}}
           </div>
-          <div class="check"><input id="internal" name="internal" type="checkbox" value="yes"{{if .Data.Target.Internal}} checked{{end}}><label for="internal">Allow internal networks</label></div>
-          <div class="check"><input id="path" name="path" type="checkbox" value="yes"{{if .Data.Target.PassPath}} checked{{end}}><label for="path">Append the path</label></div>
+          <div class="check for-address"><input id="internal" name="internal" type="checkbox" value="yes"{{if .Data.Target.Internal}} checked{{end}}><label for="internal">Allow internal networks</label></div>
+          <div class="check for-address"><input id="path" name="path" type="checkbox" value="yes"{{if .Data.Target.PassPath}} checked{{end}}><label for="path">Append the path</label></div>
+          {{- end}}
           <div class="check"><input id="order" name="order" type="checkbox" value="yes"{{if .Data.Target.KeepOrder}} checked{{end}}><label for="order">Keep order</label></div>
           <div class="check"><input id="repeats" name="repeats" type="checkbox" value="yes"{{if .Data.Target.SkipRepeats}} checked{{end}}><label for="repeats">Skip repeats</label></div>
           <div class="actions">
