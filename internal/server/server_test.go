@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -45,9 +46,12 @@ func (o *output) addresses(t *testing.T, count int) []string {
 		var found []string
 
 		for line := range strings.Lines(o.String()) {
-			var entry struct{ Msg, Address string }
+			var entry struct {
+				Message string `json:"msg"`
+				Address string `json:"address"`
+			}
 
-			if json.Unmarshal([]byte(line), &entry) == nil && entry.Msg == "listening" {
+			if json.Unmarshal([]byte(line), &entry) == nil && entry.Message == "listening" {
 				found = append(found, "http://"+entry.Address)
 			}
 		}
@@ -92,8 +96,8 @@ func answers(t *testing.T, address string) (status int, body string) {
 	response, err := http.DefaultClient.Do(request)
 	assert.OK(t, err)
 
-	content := assert.Must(io.ReadAll(response.Body))(t)
-	assert.Close(t, response.Body)
+	content, err := io.ReadAll(response.Body)
+	assert.OK(t, errors.Join(err, response.Body.Close()))
 
 	return response.StatusCode, string(content)
 }
