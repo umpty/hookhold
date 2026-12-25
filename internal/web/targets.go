@@ -95,7 +95,7 @@ func readTarget(request *http.Request, form *targetForm) error {
 // checkTarget finds what can be known without looking up the name. Every call checks the address again.
 func checkTarget(target *store.Target) error {
 	address, err := url.Parse(target.URL)
-	if err != nil || address.Scheme != "http" && address.Scheme != https || address.Hostname() == "" || address.Fragment != "" || len(target.URL) > maxURL {
+	if err != nil || !isTarget(address) || len(target.URL) > maxURL {
 		return errTarget
 	}
 
@@ -114,14 +114,20 @@ func checkTarget(target *store.Target) error {
 		return nil //nolint:nilerr // it is a name
 	}
 
-	switch err := guard.Check(literal, reach); {
-	case errors.Is(err, guard.ErrInternal):
-		return errInternal
-	case err != nil:
+	err = guard.Check(literal, reach)
+	if errors.Is(err, guard.ErrNever) {
 		return errNever
-	default:
-		return nil
 	}
+
+	if err != nil {
+		return errInternal
+	}
+
+	return nil
+}
+
+func isTarget(address *url.URL) bool {
+	return (address.Scheme == "http" || address.Scheme == https) && address.Hostname() != "" && address.Fragment == ""
 }
 
 func (w *Web) targetState(request *http.Request) (*store.TargetState, error) {

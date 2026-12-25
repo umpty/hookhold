@@ -15,9 +15,9 @@
             <tr>
               <td class="long"><a id="i-{{.ID}}" href="/inboxes/{{.ID}}">{{plain .Name}}</a></td>
               <td class="short">{{if .LastAt.IsZero}}<span class="muted">None</span>{{else}}{{template "time" .LastAt}}{{end}}</td>
-              <td class="short number" data-label="Waiting">{{if .Waiting}}<a class="wait" href="/?inbox={{.ID}}&show=waiting">{{.Waiting}}</a>{{else}}0{{end}}</td>
-              <td class="short number" data-label="Failed">{{if .Failed}}<a class="bad" href="/?inbox={{.ID}}&show=failed">{{.Failed}}</a>{{else}}0{{end}}</td>
-              <td class="short number" data-label="Bad signature">{{if .Unsigned}}<a class="bad" href="/?inbox={{.ID}}&show=unsigned">{{.Unsigned}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Waiting">{{if .Waiting}}<a class="wait" href="/?inbox={{.ID}}&amp;show=waiting">{{.Waiting}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Failed">{{if .Failed}}<a class="bad" href="/?inbox={{.ID}}&amp;show=failed">{{.Failed}}</a>{{else}}0{{end}}</td>
+              <td class="short number" data-label="Bad signature">{{if .Unsigned}}<a class="bad" href="/?inbox={{.ID}}&amp;show=unsigned">{{.Unsigned}}</a>{{else}}0{{end}}</td>
               <td class="short number" data-label="Refused">{{if $refused}}<a class="bad" href="/inboxes/{{.ID}}#refused">{{$refused}}</a>{{else}}0{{end}}</td>
             </tr>
             {{- end}}

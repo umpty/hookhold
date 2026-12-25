@@ -88,7 +88,7 @@
           <h2 id="head-title">Head</h2>
           <div>
             {{- if .Data.Hidden}}
-            <a href="?view={{$kind}}&show=all">Show hidden values</a>
+            <a href="?view={{$kind}}&amp;show=all">Show hidden values</a>
             {{- else if .Data.Revealed}}
             <a href="?view={{$kind}}">Hide values</a>
             {{- end}}

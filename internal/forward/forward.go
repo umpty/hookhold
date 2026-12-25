@@ -290,7 +290,7 @@ func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *st
 	}
 
 	clocked := time.Now()
-	response, err := f.clients[target.Internal].Do(request) //nolint:gosec // the dialer checks the address
+	response, err := f.clients[target.Internal].Do(request)
 	attempt.Duration = time.Since(clocked)
 
 	if err != nil {
@@ -303,7 +303,7 @@ func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *st
 	attempt.Error = Judge(response.StatusCode)
 	attempt.Answer, err = io.ReadAll(io.LimitReader(response.Body, answerBytes))
 
-	if err := errors.Join(err, response.Body.Close()); err != nil {
+	if err = errors.Join(err, response.Body.Close()); err != nil {
 		f.log.Debug("an answer broke off", "target", target.ID, "error", err)
 	}
 

@@ -41,10 +41,10 @@ func TestWaitsAsLongAsTheTargetAsks(t *testing.T) {
 
 	attempt := &store.Attempt{Error: "no"}
 
-	for after, want := range map[time.Duration]time.Duration{
-		0: 5 * time.Second, -time.Hour: 5 * time.Second, time.Hour: time.Hour, 1000 * time.Hour: 12 * time.Hour,
+	for _, test := range []struct{ after, want time.Duration }{
+		{0, 5 * time.Second}, {-time.Hour, 5 * time.Second}, {time.Hour, time.Hour}, {1000 * time.Hour, 12 * time.Hour},
 	} {
-		assert.Equal(t, after.String(), forward.Plan(now, 0, attempt, after, 0).NextAt.Sub(now), want)
+		assert.Equal(t, test.after.String(), forward.Plan(now, 0, attempt, test.after, 0).NextAt.Sub(now), test.want)
 	}
 }
 

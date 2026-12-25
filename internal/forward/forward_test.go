@@ -18,7 +18,11 @@ import (
 	"github.com/umpty/hookhold/internal/store"
 )
 
-const patience = time.Minute
+const (
+	patience = time.Minute
+	inside   = "internal network"
+	never    = "never allowed"
+)
 
 type call struct {
 	method string
@@ -203,7 +207,8 @@ func TestTriesAgain(t *testing.T) {
 	var tries int
 
 	app := newApp(t, func(writer http.ResponseWriter, _ *http.Request, _ string) {
-		if tries++; tries < 3 {
+		tries++
+		if tries < 3 {
 			writer.WriteHeader(http.StatusBadGateway)
 		}
 	})
@@ -220,8 +225,10 @@ func TestTriesAgain(t *testing.T) {
 
 	assert.Equal(t, "state", fixture.attempts(t, uid, 3).State, store.Delivered)
 
-	var numbers []string
-	for _, call := range app.got() {
+	calls := app.got()
+	numbers := make([]string, 0, len(calls))
+
+	for _, call := range calls {
 		numbers = append(numbers, call.header.Get("Hookhold-Attempt")+call.header.Get("Hookhold-Id"))
 	}
 
@@ -252,16 +259,16 @@ func TestStaysOutOfTheInternalNetwork(t *testing.T) {
 	outside := func(target *store.Target) { target.Internal = false }
 
 	for address, want := range map[string]string{
-		app.URL:                            "internal network",
-		"http://localhost" + port:          "internal network",
-		"http://[::ffff:127.0.0.1]" + port: "internal network",
-		"http://0.0.0.0" + port:            "never allowed",
+		app.URL:                            inside,
+		"http://localhost" + port:          inside,
+		"http://[::ffff:127.0.0.1]" + port: inside,
+		"http://0.0.0.0" + port:            never,
 	} {
 		fixture.target(t, address, outside, func(target *store.Target) { target.Name = want })
 	}
 
 	for _, address := range []string{"http://169.254.169.254", "http://[fd00:ec2::254]", "http://100.100.100.200"} {
-		fixture.target(t, address, func(target *store.Target) { target.Name = "never allowed" })
+		fixture.target(t, address, func(target *store.Target) { target.Name = never })
 	}
 
 	request := assert.Must(fixture.Request(t.Context(), fixture.add(t, "", "x")))(t)

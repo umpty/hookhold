@@ -45,7 +45,7 @@ func Plan(now time.Time, tries int, attempt *store.Attempt, after time.Duration,
 func retryAfter(header http.Header, now time.Time) time.Duration {
 	text := header.Get("Retry-After")
 	if seconds, err := strconv.ParseUint(text, 10, 31); err == nil {
-		return time.Duration(seconds) * time.Second //nolint:gosec // 31 bits of seconds fit
+		return time.Duration(seconds) * time.Second
 	}
 
 	at, err := http.ParseTime(text)

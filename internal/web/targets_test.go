@@ -18,6 +18,10 @@ const (
 	firstTarget  = "/targets/1"
 	public       = "https://app.example.com/hooks?token=geheim"
 	ticked       = "yes"
+
+	targetDeletion = "/targets/1/delete"
+	noAddress      = "Needs an address"
+	inside         = "in an internal network"
 )
 
 func withTarget(t *testing.T) (site *site, inbox *store.Inbox) {
@@ -55,14 +59,14 @@ func TestManagesTargets(t *testing.T) {
 	leads(t, site.post(t, "/targets/1/pause"), firstTarget)
 	assert.Equal(t, "target", assert.Must(site.Target(t.Context(), 1))(t), want)
 
-	contains(t, site.get(t, "/targets/1/delete"), http.StatusOK, "0 waiting requests are not sent")
-	leads(t, site.post(t, "/targets/1/delete"), "/inboxes/1#targets")
+	contains(t, site.get(t, targetDeletion), http.StatusOK, "0 waiting requests are not sent")
+	leads(t, site.post(t, targetDeletion), "/inboxes/1#targets")
 
-	for _, path := range []string{firstTarget, "/targets/1/delete", "/targets/1/skip", "/inboxes/9/targets", "/replay?target=1"} {
+	for _, path := range []string{firstTarget, targetDeletion, "/targets/1/skip", "/inboxes/9/targets", "/replay?target=1"} {
 		contains(t, site.get(t, path), http.StatusNotFound)
 	}
 
-	for _, path := range []string{firstTarget, "/targets/1/pause", "/targets/1/delete", "/inboxes/9/targets", "/replay"} {
+	for _, path := range []string{firstTarget, "/targets/1/pause", targetDeletion, "/inboxes/9/targets", "/replay"} {
 		contains(t, site.post(t, path, "name", "x", "url", public, "target", "1"), http.StatusNotFound)
 	}
 }
@@ -74,10 +78,10 @@ func TestRefusesTargetsThatCannotWork(t *testing.T) {
 	site.inbox(t, signature.Scheme{})
 
 	for address, want := range map[string]string{
-		"": "Needs an address", "app.example.com": "Needs an address", "ftp://app.example.com": "Needs an address", "https://": "Needs an address",
-		"https://app.example.com/#x": "Needs an address", "https://app.example.com/" + strings.Repeat("x", 2000): "Needs an address",
-		"http://localhost:3000": "in an internal network", "http://127.0.0.1": "in an internal network", "http://[::1]/": "in an internal network",
-		"http://192.168.1.1": "in an internal network", "http://169.254.169.254/latest": "never allowed",
+		"": noAddress, "app.example.com": noAddress, "ftp://app.example.com": noAddress, "https://": noAddress,
+		"https://app.example.com/#x": noAddress, "https://app.example.com/" + strings.Repeat("x", 2000): noAddress,
+		"http://localhost:3000": inside, "http://127.0.0.1": inside, "http://[::1]/": inside,
+		"http://192.168.1.1": inside, "http://169.254.169.254/latest": "never allowed",
 	} {
 		contains(t, site.post(t, firstTargets, "name", "x", "url", address), http.StatusUnprocessableEntity, want)
 	}
@@ -85,7 +89,7 @@ func TestRefusesTargetsThatCannotWork(t *testing.T) {
 	contains(t, site.post(t, firstTargets, "name", "x", "url", "http://169.254.169.254", "internal", ticked), http.StatusUnprocessableEntity, "never allowed")
 	contains(t, site.post(t, firstTargets, "name", "", "url", public), http.StatusUnprocessableEntity, "A name is needed")
 	leads(t, site.post(t, firstTargets, "name", "x", "url", "http://localhost:3000", "internal", ticked), "/inboxes/1#targets")
-	contains(t, site.post(t, firstTarget, "name", "x", "url", "http://localhost:3000"), http.StatusUnprocessableEntity, "in an internal network")
+	contains(t, site.post(t, firstTarget, "name", "x", "url", "http://localhost:3000"), http.StatusUnprocessableEntity, inside)
 }
 
 func (s *site) finish(t *testing.T, state store.State, attempt *store.Attempt) {
@@ -128,7 +132,7 @@ func TestShowsDeliveries(t *testing.T) {
 	contains(t, site.get(t, "/targets/1/skip"), http.StatusOK, "1 waiting request is not sent")
 	leads(t, site.post(t, "/targets/1/skip"), firstTarget)
 	contains(t, site.get(t, path), http.StatusOK, "Skipped")
-	leads(t, site.post(t, "/targets/1/delete"), "/inboxes/1#targets")
+	leads(t, site.post(t, targetDeletion), "/inboxes/1#targets")
 	contains(t, site.get(t, path), http.StatusOK, "deleted", "Bad Gateway")
 }
 
@@ -137,7 +141,7 @@ func TestReplaysFromTheList(t *testing.T) {
 
 	site, inbox := withTarget(t)
 
-	var uids []string
+	uids := make([]string, 0, 4)
 	for number := range 4 {
 		uids = append(uids, site.add(t, inbox, "", "", "body "+strconv.Itoa(number)))
 	}

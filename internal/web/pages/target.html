@@ -8,7 +8,7 @@
         <dl class="facts">
           <dt>State</dt><dd>{{template "target" .Data.State}}</dd>
           <dt>Waiting</dt><dd>{{.Data.State.Waiting}}{{if and .Data.State.Waiting (not .Data.State.NextAt.IsZero)}}, next at {{template "time" .Data.State.NextAt}}{{end}}</dd>
-          <dt>Failed</dt><dd>{{if .Data.State.Failed}}<a class="bad" href="/?inbox={{.Data.Inbox.ID}}&show=failed">{{.Data.State.Failed}}</a>{{else}}0{{end}}</dd>
+          <dt>Failed</dt><dd>{{if .Data.State.Failed}}<a class="bad" href="/?inbox={{.Data.Inbox.ID}}&amp;show=failed">{{.Data.State.Failed}}</a>{{else}}0{{end}}</dd>
           {{- if not .Data.State.LastAt.IsZero}}
           <dt>Last attempt</dt><dd>{{template "time" .Data.State.LastAt}}{{with .Data.State.LastError}}, <span class="bad">{{plain .}}</span>{{end}}</dd>
           {{- end}}

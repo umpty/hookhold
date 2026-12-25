@@ -162,11 +162,7 @@ func (w *Web) showRequest(writer http.ResponseWriter, request *http.Request) err
 		shown.Hidden = shown.Hidden || line.Hidden
 	}
 
-	if parsed, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(content.Head))); err == nil {
-		if now := inbox.Scheme.Check(parsed.Header, content.Body, found.ReceivedAt); now != found.Signature {
-			shown.Now = now
-		}
-	}
+	shown.Now = checkAgain(&inbox, &found, &content)
 
 	if shown.Deliveries, err = w.store.Deliveries(ctx, found.ID); err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
@@ -177,6 +173,21 @@ func (w *Web) showRequest(writer http.ResponseWriter, request *http.Request) err
 	}
 
 	return w.show(writer, "request", page{Title: found.Method + " " + plainText(maskQuery(found.Path, masked)), Section: requestsPage, Data: shown})
+}
+
+// checkAgain returns what the present settings say about the signature when that is something else than at the arrival.
+func checkAgain(inbox *store.Inbox, found *store.Request, content *store.Content) signature.Result {
+	parsed, err := http.ReadRequest(bufio.NewReader(bytes.NewReader(content.Head)))
+	if err != nil {
+		return ""
+	}
+
+	now := inbox.Scheme.Check(parsed.Header, content.Body, found.ReceivedAt)
+	if now == found.Signature {
+		return ""
+	}
+
+	return now
 }
 
 func (w *Web) load(request *http.Request) (store.Request, store.Content, error) {
