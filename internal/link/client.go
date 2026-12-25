@@ -61,7 +61,7 @@ type Client struct {
 	// SkipWaiting leaves out what came in before the start.
 	SkipWaiting bool
 	// Done is called for every webhook that was passed on, one at a time.
-	Done func(Event)
+	Done func(*Event)
 	// Note is called with what the user should know meanwhile.
 	Note func(string)
 
@@ -83,7 +83,7 @@ func (c *Client) Run(ctx context.Context) error {
 	}
 	c.local = forward.Client(&net.Dialer{Timeout: dialTime})
 
-	events := make(chan Event)
+	events := make(chan *Event)
 
 	var printing sync.WaitGroup
 
@@ -101,7 +101,7 @@ func (c *Client) Run(ctx context.Context) error {
 	return err
 }
 
-func (c *Client) connect(ctx context.Context, events chan<- Event) error {
+func (c *Client) connect(ctx context.Context, events chan<- *Event) error {
 	var work sync.WaitGroup
 
 	defer work.Wait()
@@ -176,7 +176,7 @@ func (*Client) repeat(ctx context.Context, pause *pause, do func() error) error 
 			pause.note("no connection, trying again: " + err.Error())
 		}
 
-		pause.length = min(max(2*pause.length, firstPause), longPause)
+		pause.length = min(max(pause.length+pause.length, firstPause), longPause)
 
 		if !sleep(ctx, pause.length) {
 			return ctx.Err() //nolint:wrapcheck // the caller looks for the signal
@@ -301,7 +301,7 @@ func readLine(reader *bufio.Reader) ([]byte, error) {
 }
 
 // pass hands a webhook to the program and reports the result. It finishes also when the user stops the command.
-func (c *Client) pass(ctx context.Context, delivery *store.Delivery, events chan<- Event) {
+func (c *Client) pass(ctx context.Context, delivery *store.Delivery, events chan<- *Event) {
 	ctx = context.WithoutCancel(ctx)
 	target := &store.Target{URL: c.Target.String(), PassPath: c.PassPath}
 	attempt, after := forward.Send(ctx, c.local, target, delivery)
@@ -316,7 +316,7 @@ func (c *Client) pass(ctx context.Context, delivery *store.Delivery, events chan
 		return
 	}
 
-	events <- Event{
+	events <- &Event{
 		Time: attempt.StartedAt, UID: delivery.UID, Method: delivery.Method, Path: delivery.Path, Attempt: delivery.Attempt,
 		Status: attempt.Status, Error: attempt.Error, Duration: attempt.Duration.Milliseconds(),
 	}

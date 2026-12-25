@@ -88,7 +88,7 @@ func passwordCommand() *cobra.Command {
 }
 
 func readPassword() (string, error) {
-	if !term.IsTerminal(int(os.Stdin.Fd())) { //nolint:gosec // a descriptor fits
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		text, err := io.ReadAll(io.LimitReader(os.Stdin, secretLimit))
 		if err != nil {
 			return "", fmt.Errorf("password: %w", err)
@@ -132,7 +132,7 @@ func backupCommand() *cobra.Command {
 			}
 
 			return withStore(command, settings, func(opened *store.Store) error {
-				return opened.Backup(command.Context(), arguments[0]) //nolint:wrapcheck // it says what it was doing
+				return opened.Backup(command.Context(), arguments[0])
 			})
 		},
 	}
@@ -195,7 +195,7 @@ func health(ctx context.Context, listen string) error {
 	}
 
 	text, err := io.ReadAll(io.LimitReader(response.Body, secretLimit))
-	if err := errors.Join(err, response.Body.Close()); err != nil {
+	if err = errors.Join(err, response.Body.Close()); err != nil {
 		return fmt.Errorf("health: %w", err)
 	}
 

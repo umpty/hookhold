@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	tokenVariable    = "HOOKHOLD_TOKEN" //nolint:gosec // it is the name of a variable
+	tokenVariable    = "HOOKHOLD_TOKEN"
 	serverVariable   = "HOOKHOLD_SERVER"
 	insecureVariable = "HOOKHOLD_INSECURE_HTTP"
 	secretLimit      = 4096
@@ -79,19 +79,9 @@ func listen(command *cobra.Command, options *listenOptions, address string) erro
 		return usageError{fmt.Errorf("%q %w", address, errAddress)}
 	}
 
-	text := options.server
-	if text == "" {
-		text = os.Getenv(serverVariable)
-	}
-
-	from, err := webAddress(text)
-	if err != nil || strings.Trim(from.Path, "/") != "" || from.RawQuery != "" {
-		return usageError{errServer}
-	}
-
-	insecure, err := strconv.ParseBool(os.Getenv(insecureVariable))
-	if from.Scheme == "http" && !isLoopback(from.Hostname()) && (err != nil || !insecure) {
-		return usageError{fmt.Errorf("%s %w", from, errPlain)}
+	from, err := serverAddress(options.server)
+	if err != nil {
+		return usageError{err}
 	}
 
 	token, err := readToken(options.tokenFile)
@@ -108,6 +98,24 @@ func listen(command *cobra.Command, options *listenOptions, address string) erro
 	}
 
 	return errors.Join(client.Run(command.Context()), output.err)
+}
+
+func serverAddress(text string) (*url.URL, error) {
+	if text == "" {
+		text = os.Getenv(serverVariable)
+	}
+
+	address, err := webAddress(text)
+	if err != nil || strings.Trim(address.Path, "/") != "" || address.RawQuery != "" {
+		return nil, errServer
+	}
+
+	insecure, err := strconv.ParseBool(os.Getenv(insecureVariable))
+	if address.Scheme == "http" && !isLoopback(address.Hostname()) && (err != nil || !insecure) {
+		return nil, fmt.Errorf("%s %w", address, errPlain)
+	}
+
+	return address, nil
 }
 
 func webAddress(text string) (*url.URL, error) {
@@ -133,7 +141,7 @@ func readToken(path string) (string, error) {
 		}
 
 		text, err := io.ReadAll(io.LimitReader(file, secretLimit))
-		if err := errors.Join(err, file.Close()); err != nil {
+		if err = errors.Join(err, file.Close()); err != nil {
 			return "", fmt.Errorf("token: %w", err)
 		}
 
@@ -151,17 +159,17 @@ func readToken(path string) (string, error) {
 
 // ask reads something secret from the terminal without showing it.
 func ask(prompt string, missing error) (string, error) {
-	input := int(os.Stdin.Fd()) //nolint:gosec // a descriptor fits
+	input := int(os.Stdin.Fd())
 	if !term.IsTerminal(input) {
 		return "", usageError{missing}
 	}
 
-	if _, err := io.WriteString(os.Stderr, prompt); err != nil {
+	if _, err := os.Stderr.WriteString(prompt); err != nil {
 		return "", fmt.Errorf("prompt: %w", err)
 	}
 
 	text, err := term.ReadPassword(input)
-	if _, printed := io.WriteString(os.Stderr, "\n"); err != nil || printed != nil {
+	if _, printed := os.Stderr.WriteString("\n"); err != nil || printed != nil {
 		return "", fmt.Errorf("prompt: %w", errors.Join(err, printed))
 	}
 
@@ -175,7 +183,7 @@ type eventPrinter struct {
 	err     error
 }
 
-func (p *eventPrinter) event(event link.Event) {
+func (p *eventPrinter) event(event *link.Event) {
 	if p.err != nil {
 		return
 	}
@@ -190,7 +198,7 @@ func (p *eventPrinter) event(event link.Event) {
 }
 
 // line shows a webhook to a person. The path is from a stranger, and its query may hold secrets.
-func line(event link.Event) string {
+func line(event *link.Event) string {
 	path, query, found := strings.Cut(event.Path, "?")
 	if found && query != "" {
 		path += "?..."

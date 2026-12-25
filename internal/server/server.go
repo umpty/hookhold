@@ -89,7 +89,7 @@ func (s *Server) run(ctx context.Context) error {
 
 	s.hub = link.NewHub(s.store, s.log, s.now)
 
-	s.web, err = web.New(s.store, web.Options{
+	s.web, err = web.New(s.store, &web.Options{
 		URL: s.settings.Admin, Public: s.settings.Public, Keep: s.settings.Keep, Version: s.version, SetupCode: code,
 		Log: s.log, Now: s.now, Connected: s.hub.Connected,
 	})

@@ -332,7 +332,7 @@ func send(writer http.ResponseWriter, delivery *store.Delivery) error {
 	writer.Header().Set("Content-Type", "application/octet-stream")
 
 	for _, part := range [][]byte{line, []byte("\n"), delivery.Body} {
-		if _, err := writer.Write(part); err != nil {
+		if _, err := writer.Write(part); err != nil { //nolint:gosec // it is for a program, and the type and nosniff say so
 			return err //nolint:wrapcheck // it is only logged
 		}
 	}

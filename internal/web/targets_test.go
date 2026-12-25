@@ -172,3 +172,27 @@ func TestReplaysFromTheList(t *testing.T) {
 
 	assert.True(t, "what came later is left alone", failed[0].UID == late)
 }
+
+func TestManagesConnections(t *testing.T) {
+	t.Parallel()
+
+	site, _ := withTarget(t)
+	leads(t, site.post(t, firstTargets, "name", "Laptop", "kind", "connection", "url", "ignored", "order", ticked), "/targets/2")
+
+	page := site.get(t, "/targets/2")
+	contains(t, page, http.StatusOK, "Connected", "New token")
+	lacks(t, page, `name="url"`, "shown once")
+	contains(t, site.get(t, firstInbox), http.StatusOK, "Connection<")
+
+	shown := site.post(t, "/targets/2/token")
+	contains(t, shown, http.StatusOK, "shown once", "hookhold listen --server https://hooks.example.com http://localhost:3000")
+
+	_, rest, _ := strings.Cut(shown.body, `id="token-text">`)
+	token, _, _ := strings.Cut(rest, "<")
+	got := assert.Must(site.TargetByToken(t.Context(), token))(t)
+	assert.True(t, "it is the connection, in order", got.ID == 2 && got.KeepOrder && got.URL == "")
+	lacks(t, site.get(t, "/targets/2"), token)
+
+	contains(t, site.post(t, "/targets/1/token"), http.StatusNotFound)
+	leads(t, site.post(t, "/targets/2", "name", "Laptop"), "/targets/2?saved")
+}

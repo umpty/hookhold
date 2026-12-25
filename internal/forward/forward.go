@@ -48,11 +48,9 @@ type Forwarder struct {
 func New(storage *store.Store, log *slog.Logger, now func() time.Time) *Forwarder {
 	return &Forwarder{
 		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory),
-		clients: map[bool]*http.Client{false: client(guard.Public), true: client(guard.Internal)},
+		clients: map[bool]*http.Client{false: Client(guard.Dialer(guard.Public)), true: Client(guard.Dialer(guard.Internal))},
 	}
 }
-
-func client(reach guard.Reach) *http.Client { return Client(guard.Dialer(reach)) }
 
 // Client makes an HTTP client that reports what a target says, redirects included, and does nothing beyond that.
 func Client(dialer *net.Dialer) *http.Client {

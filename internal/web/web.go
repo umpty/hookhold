@@ -65,7 +65,7 @@ type Options struct {
 // Web serves the pages.
 type Web struct {
 	store   *store.Store
-	options Options
+	options *Options
 	pages   map[string]*template.Template
 	assets  map[string]asset
 	handler http.Handler
@@ -83,7 +83,7 @@ type asset struct {
 }
 
 // New prepares the pages.
-func New(storage *store.Store, options Options) (*Web, error) {
+func New(storage *store.Store, options *Options) (*Web, error) {
 	web := &Web{
 		store: storage, options: options,
 		pages: map[string]*template.Template{}, assets: map[string]asset{},

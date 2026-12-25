@@ -139,12 +139,12 @@ func newProgram(t *testing.T, answer http.HandlerFunc) *program {
 
 type session struct {
 	mutex  sync.Mutex
-	events []link.Event
+	events []*link.Event
 	notes  []string
 	stop   func() error
 }
 
-func (s *session) seen() []link.Event {
+func (s *session) seen() []*link.Event {
 	s.mutex.Lock()
 	defer s.mutex.Unlock()
 
@@ -164,7 +164,7 @@ func connect(t *testing.T, server, token, target string, change ...func(*link.Cl
 	session := &session{}
 	client := &link.Client{
 		Server: assert.Must(url.Parse(server))(t), Token: token, Target: assert.Must(url.Parse(target))(t),
-		Done: func(event link.Event) {
+		Done: func(event *link.Event) {
 			session.mutex.Lock()
 			defer session.mutex.Unlock()
 
@@ -227,7 +227,7 @@ func TestPassesWebhooksOn(t *testing.T) {
 	assert.Equal(t, "state of the first", fixture.delivery(t, early).State, store.Delivered)
 
 	event := session.seen()[0]
-	assert.Equal(t, "event", link.Event{
+	assert.Equal(t, "event", &link.Event{
 		Time: event.Time, UID: early, Method: http.MethodPost, Path: "/a?x=1", Attempt: 1, Status: http.StatusOK, Duration: event.Duration,
 	}, event)
 }
@@ -406,7 +406,7 @@ func TestClientGivesUpOnlyWithAReason(t *testing.T) {
 	t.Cleanup(elsewhere.Close)
 
 	for server, want := range map[string]error{fixture.server.URL: link.ErrToken, elsewhere.URL: link.ErrServer} {
-		client := &link.Client{Server: assert.Must(url.Parse(server))(t), Token: "x", Target: target, Done: func(link.Event) {}, Note: func(string) {}}
+		client := &link.Client{Server: assert.Must(url.Parse(server))(t), Token: "x", Target: target, Done: func(*link.Event) {}, Note: func(string) {}}
 		assert.Is(t, server, client.Run(t.Context()), want)
 	}
 }
