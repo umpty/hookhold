@@ -231,7 +231,7 @@ func (w *Web) mayTry(request *http.Request) bool {
 
 // localPath only lets a path of this site through.
 func localPath(path string) string {
-	if !strings.HasPrefix(path, "/") || strings.HasPrefix(path, "//") || strings.ContainsAny(path, "\\\r\n\t") {
+	if len(path) < 2 || path[0] != '/' || path[1] == '/' || path[1] == '\\' || strings.ContainsAny(path, "\\\r\n\t") {
 		return "/"
 	}
 
