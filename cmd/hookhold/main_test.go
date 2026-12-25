@@ -141,6 +141,7 @@ type server struct {
 	pages   string
 	notes   *notes
 	done    chan error
+	ended   bool
 }
 
 type notes struct {
@@ -212,8 +213,8 @@ func serve(t *testing.T, data string, arguments ...string) *server {
 	}()
 
 	t.Cleanup(func() {
-		if err := command.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
-			t.Errorf("kill: %v", err)
+		if !running.ended {
+			running.kill(t)
 		}
 	})
 
@@ -223,6 +224,8 @@ func serve(t *testing.T, data string, arguments ...string) *server {
 func (s *server) kill(t *testing.T) {
 	t.Helper()
 	check(t, s.command.Process.Kill())
+
+	s.ended = true
 
 	if err := <-s.done; err == nil {
 		t.Error("the server ended by itself")
@@ -239,6 +242,8 @@ func (s *server) stop(t *testing.T) {
 	}
 
 	check(t, s.command.Process.Signal(syscall.SIGTERM))
+
+	s.ended = true
 
 	if err := <-s.done; err != nil {
 		t.Errorf("stop: %v\n%s", err, s.notes)
