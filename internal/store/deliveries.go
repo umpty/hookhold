@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -303,14 +304,34 @@ func requeueOne(ctx context.Context, transaction *sql.Tx, id, targetID, now int6
 }
 
 // Deliveries lists the deliveries of a request with every attempt, the latest delivery first.
-func (s *Store) Deliveries(ctx context.Context, requestID int64) ([]DeliveryState, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT d.id, t.name, t.id, t.deleted, t.paused, t.kind, d.state, d.replay, d.next_at, d.created_at
+func (s *Store) Deliveries(ctx context.Context, requestID int64) (list []DeliveryState, err error) {
+	// One transaction, so that a delivery and its attempts are from the same moment.
+	snapshot, err := s.read.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, wrap("deliveries", err)
+	}
+
+	defer func() { err = errors.Join(err, wrap("deliveries", snapshot.Commit())) }()
+
+	list, err = deliveries(ctx, snapshot, requestID)
+
+	for index := range list {
+		if err == nil {
+			list[index].Attempts, err = attempts(ctx, snapshot, list[index].ID)
+		}
+	}
+
+	return list, err
+}
+
+func deliveries(ctx context.Context, snapshot *sql.Tx, requestID int64) ([]DeliveryState, error) {
+	rows, err := snapshot.QueryContext(ctx, `SELECT d.id, t.name, t.id, t.deleted, t.paused, t.kind, d.state, d.replay, d.next_at, d.created_at
 		FROM deliveries d JOIN targets t ON t.id = d.target_id WHERE d.request_id = ? ORDER BY d.id DESC`, requestID)
 	if err != nil {
 		return nil, wrap("deliveries", err)
 	}
 
-	list, err := collectRows(rows, func(scan func(...any) error) (DeliveryState, error) {
+	return collectRows(rows, func(scan func(...any) error) (DeliveryState, error) {
 		var (
 			state         DeliveryState
 			next, created int64
@@ -322,22 +343,10 @@ func (s *Store) Deliveries(ctx context.Context, requestID int64) ([]DeliveryStat
 
 		return state, wrap("deliveries", failure)
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	for index := range list {
-		list[index].Attempts, err = s.attempts(ctx, list[index].ID)
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	return list, nil
 }
 
-func (s *Store) attempts(ctx context.Context, deliveryID int64) ([]Attempt, error) {
-	rows, err := s.read.QueryContext(ctx,
+func attempts(ctx context.Context, snapshot *sql.Tx, deliveryID int64) ([]Attempt, error) {
+	rows, err := snapshot.QueryContext(ctx,
 		"SELECT started_at, duration, status, error, answer FROM attempts WHERE delivery_id = ? ORDER BY id DESC", deliveryID)
 	if err != nil {
 		return nil, wrap("attempts", err)
