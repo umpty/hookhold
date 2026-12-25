@@ -1,0 +1,6 @@
+.DS_Store
+.env
+.tools/
+/NOTICES
+coverage.txt
+dist/
