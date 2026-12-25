@@ -45,14 +45,14 @@
                 {{- else if and (eq .State "waiting") .Attempts}}, next at {{template "time" .NextAt}}{{end}}</td>
               <td class="wide">
                 {{- if .Attempts}}
-                <ol class="attempts" reversed>
+                <ul class="attempts">
                   {{- range .Attempts}}
                   <li>{{template "time" .StartedAt}}, {{if .Status}}{{.Status}}{{if .Error}} {{end}}{{end}}{{if .Error}}<span class="bad">{{plain .Error}}</span>{{end}}, {{lasting .Duration}}
                     {{- if .Answer}}
                     <details><summary>Answer</summary><pre class="code">{{template "spans" (answer .Answer)}}</pre></details>
                     {{- end}}</li>
                   {{- end}}
-                </ol>
+                </ul>
                 {{- else}}<span class="muted">None</span>{{end}}</td>
             </tr>
             {{- end}}
