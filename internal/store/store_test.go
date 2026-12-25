@@ -465,7 +465,7 @@ func TestNotesAttempts(t *testing.T) {
 	delivery := assert.Must(fixture.Delivery(t.Context(), id))(t)
 	assert.Equal(t, "delivery", delivery, store.Delivery{
 		ID: id, UID: uid, Method: http.MethodPost, Path: samplePath, ReceivedAt: fixture.clock.Now(), Tries: 1, Attempt: 2,
-		Content: store.Content{Head: delivery.Head, Body: []byte("body")},
+		Head: delivery.Head, Body: []byte("body"),
 	})
 
 	fixture.finish(t, id, store.Failed, 0)

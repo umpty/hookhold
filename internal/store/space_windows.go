@@ -15,5 +15,5 @@ func free(directory string) (int64, error) {
 		return 0, err //nolint:wrapcheck // the caller says what it was for
 	}
 
-	return int64(available), nil //nolint:gosec // no disk is that large
+	return int64(available), nil
 }
