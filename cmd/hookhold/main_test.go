@@ -198,6 +198,7 @@ type owner struct {
 func serve(t *testing.T, data string, arguments ...string) *server {
 	t.Helper()
 
+	//nolint:gosec // it runs the program that was built here
 	command := exec.CommandContext(context.WithoutCancel(t.Context()), build(t),
 		append([]string{serving, portFlag, "127.0.0.1:0", dataFlag, data, "--min-free", "1M"}, arguments...)...)
 	running := &server{command: command, notes: &notes{}, done: make(chan error, 1)}

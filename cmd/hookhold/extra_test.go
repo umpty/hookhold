@@ -24,7 +24,7 @@ const (
 )
 
 // TestSurvivesAFullDisk needs a file system of a few megabytes at the path in HOOKHOLD_SMALL_DISK.
-func TestSurvivesAFullDisk(t *testing.T) {
+func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures the disk
 	small := os.Getenv("HOOKHOLD_SMALL_DISK")
 	if small == "" {
 		t.Skip("HOOKHOLD_SMALL_DISK is not set")
@@ -34,7 +34,7 @@ func TestSurvivesAFullDisk(t *testing.T) {
 	defer coverage.Unlock()
 
 	filler := filepath.Join(small, "filler")
-	check(t, os.WriteFile(filler, make([]byte, 4<<20), 0o600))
+	check(t, os.WriteFile(filler, make([]byte, 4<<20), 0o600)) //nolint:gosec // whoever runs the test chooses the path
 
 	data := filepath.Join(small, "data")
 	running := serve(t, data, "--min-free", "0", "--rate", unbound)
@@ -72,7 +72,7 @@ func TestSurvivesAFullDisk(t *testing.T) {
 	running = serve(t, data, "--min-free", "0", "--rate", unbound)
 	intact(t, running, owner, confirmed)
 
-	check(t, os.Remove(filler))
+	check(t, os.Remove(filler)) //nolint:gosec // whoever runs the test chooses the path
 
 	uid, err := running.send(t, owner, "", "space again")
 	check(t, err)
@@ -94,7 +94,7 @@ func intact(t *testing.T, running *server, owner *owner, confirmed map[string]st
 }
 
 // TestMeetsItsBudgets measures what docs/brief.md promises. It only runs when HOOKHOLD_BUDGETS is set.
-func TestMeetsItsBudgets(t *testing.T) {
+func TestMeetsItsBudgets(t *testing.T) { //nolint:paralleltest // it measures time
 	if os.Getenv("HOOKHOLD_BUDGETS") == "" {
 		t.Skip("HOOKHOLD_BUDGETS is not set")
 	}
