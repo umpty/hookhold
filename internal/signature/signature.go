@@ -66,11 +66,6 @@ type Scheme struct {
 	Endpoint string
 }
 
-// Providers lists the providers that can be checked.
-func Providers() []Provider {
-	return []Provider{Stripe, GitHub, Shopify, Slack, Standard}
-}
-
 // Validate tells whether the scheme can be used.
 func (s Scheme) Validate() error {
 	switch s.Provider {

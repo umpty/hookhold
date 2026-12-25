@@ -417,6 +417,45 @@ func TestSearchCrossesWindows(t *testing.T) {
 	}
 }
 
+func TestSearchStopsInTimeAndGoesOn(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	first := fixture.add(t, "needle")
+	fixture.clock.Move(time.Hour)
+
+	var wait sync.WaitGroup
+
+	for range 50 {
+		wait.Go(func() {
+			for range 45 {
+				fixture.add(t, "hay")
+			}
+		})
+	}
+
+	wait.Wait()
+	assert.OK(t, fixture.Close())
+
+	slow := newClock()
+	reopened := openAt(t, store.Options{Directory: fixture.directory, Now: func() time.Time {
+		slow.Move(3 * time.Second)
+
+		return slow.Now()
+	}})
+	filter := store.Filter{Text: "needle"}
+
+	page := assert.Must(reopened.List(t.Context(), filter, 0, 10))(t)
+	assert.Equal(t, "found at first", len(page.Requests), 0)
+	assert.True(t, "it says how far it looked", page.Before > 0 && page.SearchedTo.Equal(fixture.clock.Now()))
+
+	for page.Before > 0 {
+		page = assert.Must(reopened.List(t.Context(), filter, page.Before, 10))(t)
+	}
+
+	assert.Equal(t, "found in the end", uids(page.Requests), []string{first})
+}
+
 func TestDeliversInOrder(t *testing.T) {
 	t.Parallel()
 

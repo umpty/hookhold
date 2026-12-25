@@ -89,11 +89,13 @@ type Settings struct {
 	Keep        time.Duration
 	MaxStorage  int64
 	MinFree     int64
+	// CleanEvery is the time between two looks for webhooks that are too old. It is no option.
+	CleanEvery time.Duration
 }
 
 // Parse checks the settings. The function gives the text of a setting by the name of its option.
 func Parse(text func(option string) string) (*Settings, error) {
-	settings := &Settings{Listen: text("listen"), AdminListen: text("admin-listen")}
+	settings := &Settings{Listen: text("listen"), AdminListen: text("admin-listen"), CleanEvery: time.Minute}
 
 	var insecure bool
 

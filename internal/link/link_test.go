@@ -50,6 +50,7 @@ type fixture struct {
 	server *httptest.Server
 	target store.Target
 	token  string
+	stop   func()
 }
 
 func start(t *testing.T, change ...func(*store.Target)) *fixture {
@@ -74,8 +75,11 @@ func start(t *testing.T, change ...func(*store.Target)) *fixture {
 	var work sync.WaitGroup
 
 	work.Go(func() { fixture.hub.Run(ctx) })
+
+	fixture.stop = sync.OnceFunc(fixture.hub.Stop)
+
 	t.Cleanup(func() {
-		fixture.hub.Stop()
+		fixture.stop()
 		fixture.server.Close()
 		cancel()
 		work.Wait()
@@ -395,6 +399,30 @@ func TestTellsTokensApart(t *testing.T) {
 
 	status, _ = fixture.ask(t, "/link/else", fixture.token, "")
 	assert.Equal(t, "another path", status, http.StatusNotFound)
+}
+
+func TestSaysWhenTheDatabaseIsGone(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	assert.OK(t, fixture.Close())
+
+	status, _ := fixture.ask(t, link.NextPath, fixture.token, "")
+	assert.Equal(t, "status", status, http.StatusServiceUnavailable)
+}
+
+func TestStopEndsTheWait(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+
+	go func() {
+		wait(t, "the connection", func() bool { return fixture.hub.Connected(fixture.target.ID) })
+		fixture.stop()
+	}()
+
+	status, _ := fixture.ask(t, link.NextPath, fixture.token, "")
+	assert.Equal(t, "status", status, http.StatusNoContent)
 }
 
 func TestClientGivesUpOnlyWithAReason(t *testing.T) {

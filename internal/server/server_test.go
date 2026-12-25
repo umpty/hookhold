@@ -15,6 +15,8 @@ import (
 
 	"github.com/umpty/hookhold/internal/assert"
 	"github.com/umpty/hookhold/internal/server"
+	"github.com/umpty/hookhold/internal/signature"
+	"github.com/umpty/hookhold/internal/store"
 )
 
 const patience = time.Minute
@@ -137,6 +139,49 @@ func TestIsNotReadyWhenFull(t *testing.T) {
 	status, body := answers(t, log.addresses(t, 1)[0]+"/readyz")
 	assert.Equal(t, "status", status, http.StatusServiceUnavailable)
 	assert.Contains(t, body, "the storage is full")
+}
+
+func TestDeletesWhatIsOld(t *testing.T) {
+	t.Parallel()
+
+	directory := t.TempDir()
+	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
+	inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+
+	uids := make([]string, 0, 2)
+
+	for _, age := range []time.Duration{2 * time.Hour, 0} {
+		uids = append(uids, assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now().Add(-age)}))(t))
+	}
+
+	assert.OK(t, opened.Close())
+
+	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "keep=1h"))(t)
+	settings.CleanEvery = 10 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
+
+	var work sync.WaitGroup
+
+	work.Go(func() { assert.OK(t, server.Run(ctx, settings, "v1", slog.New(slog.DiscardHandler), io.Discard)) })
+	t.Cleanup(cancel)
+
+	// The database of the server is only opened when the server made it ready.
+	time.Sleep(100 * time.Millisecond)
+
+	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: directory, Beside: true}))(t)
+
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		if _, err := beside.Request(t.Context(), uids[0]); errors.Is(err, store.ErrNotFound) {
+			break
+		}
+	}
+
+	_, err := beside.Request(t.Context(), uids[0])
+	assert.Is(t, "the old one", err, store.ErrNotFound)
+	assert.Must(beside.Request(t.Context(), uids[1]))(t)
+	assert.Close(t, beside)
+	cancel()
+	work.Wait()
 }
 
 func TestSaysWhatKeepsItFromStarting(t *testing.T) {

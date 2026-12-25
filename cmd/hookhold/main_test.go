@@ -570,12 +570,37 @@ func TestPassesWebhooksOnToAProgram(t *testing.T) {
 		t.Errorf("stdout = %q", text)
 	}
 
+	file := filepath.Join(t.TempDir(), "token")
+	check(t, os.WriteFile(file, []byte(token+"\n"), 0o600))
+
+	words = append(words[1:], "--json", "--token-file", file)
+	second := exec.CommandContext(t.Context(), build(t), words...)
+	lines, silence := &notes{}, &notes{}
+	second.Stdout, second.Stderr = lines, silence
+
 	check(t, interrupt(listening.Process))
 
 	if code := exitCode(t, listening.Wait()); code != 130 {
 		t.Errorf("exit code = %d, want 130", code)
 	}
 
+	prepare(second)
+	check(t, second.Start())
+
+	uid, err = running.send(t, owner, "/x", "again")
+	check(t, err)
+	wait(t, "a line", func() bool { return strings.HasSuffix(lines.String(), "}\n") })
+
+	var event map[string]any
+
+	check(t, json.Unmarshal([]byte(lines.String()), &event))
+
+	if event["id"] != uid || event["method"] != "POST" || event["path"] != "/x" || event["status"] != 200.0 || event["error"] != "" || event["attempt"] != 1.0 {
+		t.Errorf("event = %v", event)
+	}
+
+	check(t, interrupt(second.Process))
+	exitCode(t, second.Wait())
 	running.stop(t)
 }
 

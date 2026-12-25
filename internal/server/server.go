@@ -29,7 +29,6 @@ const (
 	idleTime    = 60 * time.Second
 	writeTime   = 60 * time.Second
 	stopTime    = 8 * time.Second
-	cleanEvery  = time.Minute
 	readyTime   = 2 * time.Second
 	headBytes   = 64 << 10
 	connections = 2000
@@ -291,7 +290,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 // clean removes what is too old, in small steps, so that webhooks never wait long for the disk.
 // It does not begin at once, because the clock of a machine that just started can be wrong.
 func (s *Server) clean(ctx context.Context) {
-	ticker := time.NewTicker(cleanEvery)
+	ticker := time.NewTicker(s.settings.CleanEvery)
 	defer ticker.Stop()
 
 	for {

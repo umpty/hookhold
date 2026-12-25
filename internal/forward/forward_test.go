@@ -2,6 +2,7 @@ package forward_test
 
 import (
 	"context"
+	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -81,6 +82,8 @@ func (a *app) bodies() string {
 type fixture struct {
 	*store.Store
 
+	directory string
+
 	inbox store.Inbox
 	stop  func()
 }
@@ -88,7 +91,8 @@ type fixture struct {
 func start(t *testing.T) *fixture {
 	t.Helper()
 
-	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: t.TempDir()}))(t)
+	directory := t.TempDir()
+	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
 	inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
 	forwarder := forward.New(opened, slog.New(slog.DiscardHandler), time.Now)
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
@@ -106,7 +110,7 @@ func start(t *testing.T) *fixture {
 		assert.Close(t, opened)
 	})
 
-	return &fixture{Store: opened, inbox: inbox, stop: stop}
+	return &fixture{Store: opened, directory: directory, inbox: inbox, stop: stop}
 }
 
 func (f *fixture) target(t *testing.T, address string, change ...func(*store.Target)) store.Target {
@@ -484,6 +488,39 @@ func TestStopCutsWhatTakesTooLong(t *testing.T) {
 	state := fixture.attempts(t, uid, 0)
 	assert.Equal(t, "state", state.State, store.Waiting)
 	assert.Equal(t, "attempts", len(state.Attempts), 0)
+}
+
+// The webhook would otherwise be sent again and again, for as long as the disk is full.
+func TestDoesNotSendAgainWhatItCannotWriteDown(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	app := newApp(t, nil)
+	database := assert.Must(sql.Open("sqlite", store.File(fixture.directory)))(t)
+
+	defer assert.Close(t, database)
+
+	change := func(query string) {
+		t.Helper()
+
+		_, err := database.ExecContext(t.Context(), "PRAGMA busy_timeout = 10000; "+query)
+		assert.OK(t, err)
+	}
+
+	change("CREATE TRIGGER broken BEFORE INSERT ON attempts BEGIN SELECT RAISE(ABORT, 'the disk is broken'); END")
+
+	target := fixture.target(t, app.URL)
+	uid := fixture.add(t, "", "x")
+	wait(t, "the call", func() bool { return len(app.got()) == 1 })
+
+	for range 20 {
+		assert.OK(t, fixture.RetryNow(t.Context(), target.ID))
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	change("DROP TRIGGER broken")
+	assert.Equal(t, "state", fixture.attempts(t, uid, 1).State, store.Delivered)
+	assert.Equal(t, "calls", len(app.got()), 1)
 }
 
 func TestSaysWhyItFailedWithoutTheAddress(t *testing.T) {
