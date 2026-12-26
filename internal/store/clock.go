@@ -45,11 +45,13 @@ func (s *Store) startClock(ctx context.Context) error {
 	s.ticker.base = time.Duration(base) * time.Millisecond
 	s.ticker.wall = now
 
-	if wall == 0 {
-		return nil
+	var since time.Duration
+
+	// The first run ended before it noted the time.
+	if wall != 0 {
+		since = now.Sub(fromStamp(wall))
 	}
 
-	since := now.Sub(fromStamp(wall))
 	s.ticker.base += min(max(since, 0), longestBreak)
 
 	return s.planAgain(ctx, min(since, 0))

@@ -156,6 +156,46 @@ func TestStrangersGiveTheirPlacesAway(t *testing.T) {
 	assert.True(t, "small requests gave their place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
 }
 
+func TestARequestMakesAConnectionYounger(t *testing.T) {
+	t.Parallel()
+
+	const half = "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo"
+
+	for _, test := range []struct {
+		name  string
+		pause time.Duration
+		stays bool
+	}{{"after a long time", 1500 * time.Millisecond, true}, {"but not than one that just came", 0, false}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			server := start(t, 2, nil)
+			first := dial(t, server)
+
+			time.Sleep(50 * time.Millisecond)
+
+			second := dial(t, server)
+
+			time.Sleep(50*time.Millisecond + test.pause)
+			send(t, first, half)
+			time.Sleep(50 * time.Millisecond)
+			dial(t, server)
+
+			gone, stays := second, first
+			if !test.stays {
+				gone, stays = first, second
+			}
+
+			_, err := gone.Read(make([]byte, 1))
+			assert.True(t, "one was closed", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
+			assert.OK(t, stays.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+
+			_, err = stays.Read(make([]byte, 1))
+			assert.Is(t, "the other one is still there", err, os.ErrDeadlineExceeded)
+		})
+	}
+}
+
 func TestLimitsTheMemoryOfHeads(t *testing.T) {
 	t.Parallel()
 
@@ -319,7 +359,7 @@ func start(t *testing.T, limit int, seen chan<- string) net.Addr {
 			head := slices.Clone(wire.Head(request.Context()))
 
 			body, err := io.ReadAll(request.Body)
-			if err != nil && request.URL.Path != "/claimed/not" {
+			if err != nil && request.URL.Path == "/claimed" {
 				t.Errorf("body: %v", err)
 			}
 

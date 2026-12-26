@@ -3,13 +3,13 @@ package web
 import (
 	"crypto/subtle"
 	"errors"
-	"net"
 	"net/http"
-	"net/netip"
 	"strings"
 	"time"
 
 	"golang.org/x/time/rate"
+
+	"github.com/umpty/hookhold/internal/share"
 )
 
 const (
@@ -22,7 +22,6 @@ const (
 	loginPage   = "login"
 	setupPage   = "setup"
 	redirectKey = "to"
-	networkBits = 64
 )
 
 type signInForm struct {
@@ -121,7 +120,7 @@ func (w *Web) setup(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, status, setupPage, page{Title: setupTitle, Data: signInForm{Field: field, Error: problem}})
 	}
 
-	if !w.mayTry(visitor(request)) {
+	if !w.mayTry(share.Visitor(request)) {
 		return again(http.StatusTooManyRequests, "code", messageWait)
 	}
 
@@ -171,7 +170,7 @@ func (w *Web) login(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, status, loginPage, page{Title: signInTitle, Data: signInForm{To: to, Error: problem}})
 	}
 
-	if !w.mayTry(visitor(request)) {
+	if !w.mayTry(share.Visitor(request)) {
 		return again(http.StatusTooManyRequests, messageWait)
 	}
 
@@ -239,43 +238,6 @@ func (w *Web) mayTry(who string) bool {
 	}
 
 	return limiter.AllowN(w.options.Now(), 1)
-}
-
-// visitor tells who asks. Behind a proxy that is the last address the proxy wrote down, because otherwise
-// one stranger who guesses would lock everybody out. Whoever is on this side of the proxy may lie about it.
-// With IPv6 one visitor has a whole network of addresses.
-func visitor(request *http.Request) string {
-	address := remote(request)
-
-	parsed, err := netip.ParseAddr(address)
-	if err != nil || parsed.Unmap().Is4() {
-		return address
-	}
-
-	network, err := parsed.WithZone("").Prefix(networkBits)
-	if err != nil {
-		return address
-	}
-
-	return network.String()
-}
-
-func remote(request *http.Request) string {
-	host, _, err := net.SplitHostPort(request.RemoteAddr)
-	if err != nil {
-		return request.RemoteAddr
-	}
-
-	peer := net.ParseIP(host)
-	came := request.Header.Values("X-Forwarded-For")
-
-	if peer == nil || !peer.IsLoopback() && !peer.IsPrivate() || len(came) == 0 {
-		return host
-	}
-
-	last := came[len(came)-1]
-
-	return strings.TrimSpace(last[strings.LastIndex(last, ",")+1:])
 }
 
 // localPath only lets a path of this site through.

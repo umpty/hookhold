@@ -51,7 +51,7 @@ type Limits struct {
 	Body int64
 	// Rate is how many webhooks per second an inbox takes in the long run, and how many with a bad signature on top.
 	Rate int
-	// Share divides the memory and the places among the inboxes.
+	// Share divides the memory among the inboxes and their visitors.
 	Share share.Limits
 }
 
@@ -91,7 +91,7 @@ type refusal struct {
 // New makes an intake.
 func New(storage Store, limits *Limits, log *slog.Logger, now func() time.Time) *Intake {
 	return &Intake{
-		store: storage, limits: *limits, log: log, now: now, room: share.New(limits.Share),
+		store: storage, limits: *limits, log: log, now: now, room: share.New(&limits.Share),
 		doors: map[int64]*door{}, refused: map[refusal]int64{},
 	}
 }
@@ -169,20 +169,12 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	place, err := i.room.Enter(writer, inbox.ID, int64(len(head)))
-	if err != nil {
-		i.refuse(writer, request, &inbox, i.reasonOf(err, Broken))
-
-		return
-	}
-
+	place := i.room.Body(writer, share.Owner{Key: inbox.ID, Visitor: share.Visitor(request)})
 	defer place.Leave()
-
-	wire.Claim(request.Context())
 
 	body, err := i.read(writer, request, place)
 	if err != nil {
-		i.refuse(writer, request, &inbox, i.reasonOf(err, Incomplete))
+		i.refuse(writer, request, &inbox, reasonOf(err))
 
 		return
 	}
@@ -198,10 +190,14 @@ func (i *Intake) read(writer http.ResponseWriter, request *http.Request, place *
 		return nil, &http.MaxBytesError{Limit: i.limits.Body}
 	}
 
-	return place.Read(http.MaxBytesReader(writer, request.Body, i.limits.Body), request.ContentLength, i.limits.Body) //nolint:wrapcheck // reasonOf looks into it
+	ctx := request.Context()
+
+	return place.Read( //nolint:wrapcheck // reasonOf looks into it
+		http.MaxBytesReader(writer, request.Body, i.limits.Body), request.ContentLength, i.limits.Body, func() { wire.Claim(ctx) },
+	)
 }
 
-func (i *Intake) reasonOf(err error, otherwise string) string {
+func reasonOf(err error) string {
 	if _, large := errors.AsType[*http.MaxBytesError](err); large {
 		return TooLarge
 	}
@@ -210,11 +206,7 @@ func (i *Intake) reasonOf(err error, otherwise string) string {
 		return TooMany
 	}
 
-	if otherwise == Broken {
-		i.log.Error("a request is not read", "error", err)
-	}
-
-	return otherwise
+	return Incomplete
 }
 
 // check looks at the signature. Few are checked at once for one inbox, so that junk does not take the whole processor.

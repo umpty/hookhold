@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	// grace is how long a connection may take to ask for something before its place can be given away.
-	grace = time.Second
+	// youth is the age that a connection gets at most when it asks for something. Whoever only asks for things that are
+	// open to all stays older than somebody who just came.
+	youth = 500 * time.Millisecond
 	look  = 50 * time.Millisecond
 	// headMemory is how many bytes of heads that nobody has looked at yet are kept over all connections.
 	headMemory = 32 << 20
@@ -101,11 +102,9 @@ func (l *Listener) enter(conn *connection) bool {
 func (l *Listener) longestStranger() *connection {
 	var longest *connection
 
-	since := time.Now().Add(-grace)
-
 	for conn, place := range l.open {
-		if !place.since.IsZero() && place.since.Before(since) {
-			longest, since = conn, place.since
+		if !place.since.IsZero() && (longest == nil || place.since.Before(l.open[longest].since)) {
+			longest = conn
 		}
 	}
 
@@ -138,6 +137,17 @@ func (l *Listener) mark(conn *connection, since time.Time) {
 	}
 
 	l.wake()
+}
+
+// asks notes the start of a request. On a connection that was open for long it would be the first to go otherwise.
+func (l *Listener) asks(conn *connection) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	youngest := time.Now().Add(-youth)
+	if place, found := l.open[conn]; found && !place.since.IsZero() && place.since.Before(youngest) {
+		place.since = youngest
+	}
 }
 
 // weigh notes how many bytes of a head a connection holds. When all of them hold too much, the one with the most ends.
@@ -325,6 +335,8 @@ func markContext(ctx context.Context, since time.Time) {
 func Keep(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if conn, ok := request.Context().Value(connectionKey).(*connection); ok {
+			conn.listener.asks(conn)
+
 			if request.ContentLength < 0 {
 				writer.Header().Set("Connection", "close")
 			}

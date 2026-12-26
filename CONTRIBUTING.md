@@ -19,6 +19,8 @@ runs the lint, tests and audit of CI. `make fmt` formats. A change is ready when
 
 `make extra` kills the server sixty times under load, measures the budgets of the [brief](docs/brief.md#budgets) and fuzzes the two places where bytes of strangers are parsed. With `HOOKHOLD_SMALL_DISK=<directory on a file system of 16 MB>` it also fills a disk. `make screens` opens every page in three browsers in a container. The workflow `extra` runs both on every pull request that changes the program.
 
+`scripts/strangers.sh <commit>` starts the server of any commit in a container, attacks it, and prints how many webhooks of a normal sender next to it got a 200.
+
 ## Deviations
 
 - `.github/dependabot.yml` is not managed, because it also moves the digest of the container image.

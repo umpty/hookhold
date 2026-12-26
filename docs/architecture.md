@@ -13,7 +13,7 @@ One process, one SQLite file. It talks to:
 | Component | Responsible for | May depend on |
 |---|---|---|
 | `internal/wire` | Keeping the bytes of a request head while the HTTP server parses them, limiting connections | |
-| `internal/share` | Dividing memory and places among bodies on their way | |
+| `internal/share` | Dividing the memory for bodies among inboxes and visitors, telling visitors apart | |
 | `internal/signature` | Deciding whether a signature fits a body | |
 | `internal/guard` | Deciding which addresses may be connected to | |
 | `internal/store` | The file: schema, migrations, every query, the queue of deliveries, deleting what is old | `signature` for its result type |
@@ -60,7 +60,7 @@ Durability: write ahead log with `synchronous=FULL`, on macOS with `fullfsync`, 
 
 1. The connection keeps the bytes of the head until the empty line, while the HTTP server parses the same bytes.
 2. The key in the path is looked up. Unknown: 404, and nothing is kept.
-3. The body takes a place and memory from the share of the inbox while it arrives. When there is none left, the slowest body of the inbox that holds the most has to go.
+3. Up to 16 KB of the body are read without taking anything. A larger body then takes memory for all that it announced, from the part of its visitor in the share of the inbox, or waits for it. While somebody waits, a body in his way that stands still for a second has to go.
 4. The signature is checked, when the inbox has a provider. Only now it is known whether a stranger sent it, and one of two rates is spent: that for bad signatures, or that for everything else.
 5. The storage has to have room for it. A refusal is counted for the inbox and answered with 429, 413 or 503, and takes nothing from what is left. The request and a delivery for every target are written in one transaction. With a wrong signature it is stored without deliveries, as long as the inbox does not hold too many of those.
 6. After the commit the sender gets its answer. Any fault before that is a 5xx or a closed connection, so the sender knows that it has to try again.
@@ -100,7 +100,7 @@ The next attempt of a delivery is a time on the wall. When the clock goes back, 
 |---|---|---|---|---|
 | Stored webhooks | Any fault of process, disk or power | | A sender got a success for something that is not there | Answer after the commit, one writer, tests that kill the process and fill the disk |
 | Disk and memory | `/in/<key>` | Internet | Flood, giant bodies, slow senders, giant heads | Limits on size, rate, storage, memory for bodies in flight, connections and time, with a [share](#shares) for each inbox. A part of the disk is always left free, so that deleting still works. What has a bad signature gets a small part of the storage |
-| The way in for webhooks | All paths | Internet | Many connections that say little and hold every place | A connection only keeps its place while it is claimed: by a session, a token, or a body in the share of its inbox. When all places are taken, a new connection takes that of the one that nobody has claimed for the longest time. Whoever is not known has 10 seconds |
+| The way in for webhooks | All paths | Internet | Many connections that say little and hold every place | A connection only keeps its place while it is claimed: by a session, a token, a body that got memory, or a request that is complete. When all places are taken, a new connection takes that of the one that nobody has claimed for the longest time. Whoever is not known has 10 seconds |
 | The internal network | The address of a target, its DNS, its answers | Owner to network | A target that points to, resolves to or redirects to an internal address | The check is on the address of the socket, after resolution, for every attempt. Redirects are never followed. No proxy of the environment is used. Internal addresses need a switch on that target, and link local and metadata addresses stay refused with it |
 | The program behind a target | Path and headers of a webhook | Internet to internal program | A sender climbs out of the path of the target, or forges headers that a proxy sets | The path below the address is only passed on when the owner wants it, and never with dot segments. `Forwarded`, `X-Forwarded-*`, `X-Real-IP` and `Hookhold-*` of the sender are not passed on |
 | The browser of the owner | Everything in a webhook | Internet to browser | A payload that runs as HTML or script, or that deceives the eye | Pages come from templates that escape. No inline script, `default-src 'none'`. Bodies are downloads with a neutral type. Control and direction characters are shown as escapes |
@@ -117,18 +117,18 @@ Nothing that is shared is taken by a request before it is known who it belongs t
 
 | Shared | All of it | What a stranger can take | What is kept apart |
 |---|---|---|---|
-| Connections | 2000 | Any, until somebody needs one: then the one goes that nobody has claimed for the longest time, after a second | Claimed ones: at most 1000 by bodies, 250 by sessions, 250 by tokens. So 500 are always there to be given away |
+| Connections | 2000 | Any, until somebody needs one: then the one goes that nobody has claimed for the longest time. A small webhook is complete long before its turn comes | Claimed ones: at most 1024 by large bodies, 250 by sessions, 250 by tokens. So at least 476 can be given away |
 | Memory for heads that are not complete | 32 MB | Any, until it is full: then the largest goes | |
-| Places for bodies of webhooks | 1000 | 500 for each inbox. When they are taken, the slowest body older than a second goes | The other half |
-| Memory for bodies of webhooks | 128 MB, or four of the largest | A half for each inbox, by the same rule. It is taken as the body arrives | The other half |
-| Time for a body | | 10 seconds, and one more for each 32 KB that came, up to 60 | |
+| Waiting for a body of up to 16 KB | | Nothing but the connection | |
+| Memory for larger bodies | 128 MB, or four of the largest | Three quarters for each inbox, and two thirds of that for each visitor. It is taken for the length that was announced, once 16 KB really came. A body counts for at least 128 KB. Who waits gets it in this order: the visitor that holds the least, then the smaller body. A body goes when it is in the way and was too slow for a second: under 32 KB a second, or so slow that it would not be complete within the minute | Room for one of the largest bodies of another visitor, and for one of another inbox |
+| Time for a body | | 10 seconds, and one more for each 32 KB that came, up to 60. Waiting for memory comes on top, up to 30 | |
 | Processor for signatures | | Two checks at once for each inbox. A check goes over the body once for each secret, and looks at no more than ten signatures | |
 | Rate | `--rate` for each inbox | The rate for bad signatures, or that of an inbox that checks none | The rate of an inbox for valid signatures |
 | Room for bad signatures | 1/20 of the storage, at most 64 MB and 1000 requests for each inbox | All of it | |
 | Room for requests that nobody checked | 3/4 of the storage, with the bad signatures | A half for each inbox | A quarter for valid signatures |
 | Free space between two looks at the disk, a second | What is free | What is stored counts, what is refused does not | |
 | Writing to the disk | One writer | As much as the rates let through, and refusals as one row for each reason every five seconds | |
-| Places for visitors without a session | 250 | All of them, for 10 seconds. The slowest goes | |
+| Places for visitors without a session | 250 | One for each request, once all of it is there | |
 | Places for sessions, and for tokens | 250 each | None, they are given after the session or the token was looked up | All of them |
 | Checking a password | One at a time | The turn of whoever is not signed in, with 10 tries a minute for each visitor. An IPv6 network of 64 bits is one visitor | A turn and tries for the signed-in |
 | Memory for deliveries | 128 MB | A half for each inbox | The other half |
@@ -136,7 +136,13 @@ Nothing that is shared is taken by a request before it is known who it belongs t
 
 A request is measured with everything that it takes in the file: method, path, event, head and body, and 4 KB for its rows.
 
-Two limits stay with strangers. An inbox that checks no signature cannot tell its sender from anybody else who knows the address, so its rate can be used up. And somebody who opens thousands of new connections each second, from many machines, needs a proxy or a firewall in front.
+A visitor is an IPv4 address or an IPv6 network of 64 bits, as the proxy reports it. Without a proxy that reports it, everybody is the same visitor.
+
+These stay with strangers:
+
+- Many addresses together. Each has a part of its own, so two of them fill the share of an inbox, and three on two inboxes all of the memory, when their bodies keep coming, at about 1.6 MB a second for an inbox. Then larger webhooks wait and are refused with 503. Those of up to 16 KB are not affected.
+- New connections in such numbers that 2000 of them come before a small webhook is complete, which is 20,000 a second when the sender is 100 ms away. That needs a firewall in front.
+- An inbox that checks no signature cannot tell its sender from anybody else who knows the address, so its rate can be used up.
 
 ## Constraints
 

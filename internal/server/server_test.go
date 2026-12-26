@@ -241,6 +241,7 @@ func TestStrangersTakeNoPlaceOfThoseWhoAreKnown(t *testing.T) {
 
 	for _, test := range []struct{ name, slow, line, header string }{
 		{"pages", "POST /login", "GET /settings", "Cookie: "},
+		{"visitors", "POST /login", "GET /login", "X-Nobody: "},
 		{"programs", "POST /link/next", "POST /link/next", "Content-Length: 0\r\nAuthorization: Bearer "},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -249,7 +250,7 @@ func TestStrangersTakeNoPlaceOfThoseWhoAreKnown(t *testing.T) {
 			known := small(t)
 			header := test.header + known.cookie
 
-			if test.name != "pages" {
+			if test.name == "programs" {
 				header = test.header + known.token
 			}
 
@@ -279,7 +280,10 @@ func TestStrangersDoNotPushOthersOut(t *testing.T) {
 	live := known.open(t, "GET /live", "Cookie: "+known.cookie, "")
 	assert.Must(live.Read(make([]byte, 1<<10)))(t)
 
-	webhook := known.open(t, "POST "+known.inbox, "Content-Length: 2", "a")
+	webhook := known.open(t, "POST "+known.inbox, "Content-Length: 20001", strings.Repeat("a", 20000))
+
+	// It has to get its memory first.
+	time.Sleep(time.Second)
 
 	for range 3 {
 		for range 20 {
