@@ -25,6 +25,7 @@ const Prefix = "/in/"
 const (
 	bodyTime    = 60 * time.Second
 	flushTime   = 5 * time.Second
+	restTime    = time.Second
 	burstOf     = 10
 	firstBuffer = 64 << 10
 	growth      = 2
@@ -138,6 +139,7 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	inbox, err := i.store.InboxByKey(request.Context(), key)
 	if errors.Is(err, store.ErrNotFound) {
+		hurry(writer)
 		answer(writer, http.StatusNotFound, "no inbox at this address")
 
 		return
@@ -223,12 +225,20 @@ func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result si
 
 func (i *Intake) refuse(writer http.ResponseWriter, inbox *store.Inbox, reason string, status int) {
 	i.count(refusal{inbox.ID, reason}, 1)
+	hurry(writer)
 
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		writer.Header().Set("Retry-After", retryAfter)
 	}
 
 	answer(writer, status, reason+"\n")
+}
+
+// hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
+func hurry(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(restTime)); err != nil {
+		writer.Header().Set("Connection", "close")
+	}
 }
 
 func answer(writer http.ResponseWriter, status int, text string) {

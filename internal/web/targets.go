@@ -308,16 +308,19 @@ func withPassword(address, stored string) string {
 	}
 
 	known, err := url.Parse(stored)
-	if password, found := parsed.User.Password(); err != nil || !found || password != unchanged || known.User == nil {
+	if err != nil {
 		return address
 	}
 
-	password, found := known.User.Password()
-	if !found || parsed.Scheme != known.Scheme || parsed.Host != known.Host || parsed.User.Username() != known.User.Username() {
+	password, _ := parsed.User.Password()
+	previous, found := known.User.Password()
+	same := parsed.Scheme == known.Scheme && parsed.Host == known.Host && parsed.User.Username() == known.User.Username()
+
+	if password != unchanged || !found || !same {
 		return address
 	}
 
-	parsed.User = url.UserPassword(known.User.Username(), password)
+	parsed.User = url.UserPassword(known.User.Username(), previous)
 
 	return parsed.String()
 }

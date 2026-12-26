@@ -19,6 +19,7 @@ const (
 	firstTarget  = "/targets/1"
 	public       = "https://app.example.com/hooks?token=geheim"
 	ticked       = "yes"
+	chosen       = "uid"
 
 	targetDeletion = "/targets/1/delete"
 	noAddress      = "Needs an address"
@@ -127,8 +128,8 @@ func TestShowsDeliveries(t *testing.T) {
 	contains(t, site.get(t, "/inboxes"), http.StatusOK, `href="/?inbox=1&amp;show=failed">1</a>`)
 	contains(t, site.get(t, "/?show=failed"), http.StatusOK, "1 failed")
 
-	contains(t, site.post(t, "/replay", "target", "1", "uid", "unknown"), http.StatusNotFound)
-	leads(t, site.post(t, "/replay", "target", "1", "uid", uid, "from", "request"), path+"#deliveries")
+	contains(t, site.post(t, "/replay", "target", "1", chosen, "unknown"), http.StatusNotFound)
+	leads(t, site.post(t, "/replay", "target", "1", chosen, uid, "from", "request"), path+"#deliveries")
 	contains(t, site.get(t, path), http.StatusOK, "replay", "Failed", "Waiting")
 	contains(t, site.get(t, "/targets/1/skip"), http.StatusOK, "1 waiting request is not sent")
 	leads(t, site.post(t, "/targets/1/skip"), firstTarget)
@@ -160,8 +161,9 @@ func (s *site) states(t *testing.T, uid string) string {
 
 	var states strings.Builder
 
-	for _, delivery := range assert.Must(s.Deliveries(t.Context(), request.ID))(t) {
-		states.WriteString(strconv.FormatInt(delivery.TargetID, 10) + string(delivery.State) + " ")
+	deliveries := assert.Must(s.Deliveries(t.Context(), request.ID))(t)
+	for index := range deliveries {
+		states.WriteString(strconv.FormatInt(deliveries[index].TargetID, 10) + string(deliveries[index].State) + " ")
 	}
 
 	return states.String()
@@ -176,7 +178,7 @@ func TestReplaysTickedRequestsAtOnce(t *testing.T) {
 
 	lacks(t, site.get(t, "/"), "Replay to")
 	contains(t, site.get(t, "/?inbox=1"), http.StatusOK, "Replay to", `name="uid"`)
-	leads(t, site.post(t, "/replay", "target", "1", "uid", uids[0], "uid", uids[2], "inbox", "1", "show", "failed"), "/?inbox=1&show=failed")
+	leads(t, site.post(t, "/replay", "target", "1", chosen, uids[0], chosen, uids[2], "inbox", "1", "show", "failed"), "/?inbox=1&show=failed")
 	assert.Equal(t, "states", site.states(t, uids[0])+site.states(t, uids[1]), "1waiting 1failed 1failed ")
 }
 
@@ -216,14 +218,14 @@ func TestReplaysOnlyWhatFailedAtTheChosenTarget(t *testing.T) {
 
 	contains(t, site.get(t, "/?inbox=1&show=failed"), http.StatusOK, `<option value="2" selected>`)
 
-	for _, fields := range [][]string{{"all", ticked}, {"uid", uid}} {
-		answer := site.post(t, "/replay", append(fields, "target", "1", "show", "failed", "inbox", "1")...)
-		contains(t, site.get(t, answer.to), http.StatusOK, "0 requests are sent again", "1 request has another state there and is left out")
-		site.agree(t, answer.to)
+	for _, fields := range [][]string{{"all", ticked}, {chosen, uid}} {
+		asked := site.post(t, "/replay", append(fields, "target", "1", "show", "failed", "inbox", "1")...)
+		contains(t, site.get(t, asked.to), http.StatusOK, "0 requests are sent again", "1 request has another state there and is left out")
+		site.agree(t, asked.to)
 		assert.Equal(t, "states", site.states(t, uid), "2failed 1delivered ")
 	}
 
-	leads(t, site.post(t, "/replay", "uid", uid, "target", "2", "show", "failed", "inbox", "1"), "/?inbox=1&show=failed")
+	leads(t, site.post(t, "/replay", chosen, uid, "target", "2", "show", "failed", "inbox", "1"), "/?inbox=1&show=failed")
 	assert.Equal(t, "states", site.states(t, uid), "2waiting 2failed 1delivered ")
 }
 
@@ -237,11 +239,11 @@ func TestAsksBeforeItSendsABadSignature(t *testing.T) {
 	}))(t)
 	site.finish(t, store.Delivered, &store.Attempt{StartedAt: time.Now(), Status: 200})
 
-	for _, fields := range [][]string{{"all", ticked}, {"uid", good, "uid", forged}, {"uid", forged, "from", "request"}} {
-		answer := site.post(t, "/replay", append(fields, "target", "1", "inbox", "1")...)
-		assert.True(t, "it asks", strings.HasPrefix(answer.to, "/replay?"))
-		contains(t, site.get(t, answer.to), http.StatusOK, "1 request with a bad signature too")
-		site.agree(t, answer.to)
+	for _, fields := range [][]string{{"all", ticked}, {chosen, good, chosen, forged}, {chosen, forged, "from", "request"}} {
+		asked := site.post(t, "/replay", append(fields, "target", "1", "inbox", "1")...)
+		assert.True(t, "it asks", strings.HasPrefix(asked.to, "/replay?"))
+		contains(t, site.get(t, asked.to), http.StatusOK, "1 request with a bad signature too")
+		site.agree(t, asked.to)
 		assert.Equal(t, "without a tick", site.states(t, forged), "")
 	}
 
@@ -257,10 +259,10 @@ func TestDeletesRequests(t *testing.T) {
 
 	contains(t, site.get(t, "/"), http.StatusOK, "Delete selected", "Delete all found")
 
-	answer := site.post(t, "/delete", "uid", first, "from", "request")
-	contains(t, site.get(t, answer.to), http.StatusOK, "1 request is deleted", "1 request still waits for a target")
+	asked := site.post(t, "/delete", chosen, first, "from", "request")
+	contains(t, site.get(t, asked.to), http.StatusOK, "1 request is deleted", "1 request still waits for a target")
 	assert.Must(site.Request(t.Context(), first))(t)
-	leads(t, site.agree(t, answer.to), "/?")
+	leads(t, site.agree(t, asked.to), "/?")
 
 	leads(t, site.agree(t, site.post(t, "/delete", "all", ticked, "q", "2", "inbox", "1").to), "/?inbox=1&q=2")
 

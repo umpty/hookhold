@@ -24,7 +24,7 @@ func choiceOf(values url.Values) store.Filter {
 	return filter
 }
 
-func (w *Web) counts(ctx context.Context, newest int64, filters ...store.Filter) ([]int, error) {
+func (w *Web) counts(ctx context.Context, newest int64, filters ...*store.Filter) ([]int, error) {
 	found := make([]int, 0, len(filters))
 
 	for _, filter := range filters {
@@ -68,7 +68,7 @@ func (w *Web) count(ctx context.Context, values url.Values) (*again, error) {
 	there, signed := chosen, chosen
 	there.TargetID, signed.TargetID, signed.Signed = target.ID, target.ID, true
 
-	found, err := w.counts(ctx, newest, chosen, there, signed)
+	found, err := w.counts(ctx, newest, &chosen, &there, &signed)
 	if err != nil {
 		return nil, err
 	}
@@ -130,7 +130,7 @@ func back(values url.Values) string {
 
 	filter := filterOf(values)
 
-	return "/?" + queryOf(filter).Encode()
+	return "/?" + queryOf(&filter).Encode()
 }
 
 // replay sends requests again. It asks first when there are many, or when something about them is unusual.
@@ -150,7 +150,7 @@ func (w *Web) replay(writer http.ResponseWriter, request *http.Request) error {
 		return redirect(writer, request, replayPath+"?"+values.Encode())
 	}
 
-	if _, err := w.store.Replay(request.Context(), again.filter, again.newest, again.target.ID); err != nil {
+	if _, err := w.store.Replay(request.Context(), &again.filter, again.newest, again.target.ID); err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
@@ -178,7 +178,7 @@ func (w *Web) showDelete(writer http.ResponseWriter, request *http.Request) erro
 	waiting := chosen
 	waiting.Show = store.ShowWaiting
 
-	found, err := w.counts(request.Context(), newest, chosen, waiting)
+	found, err := w.counts(request.Context(), newest, &chosen, &waiting)
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,8 @@ func (w *Web) deleteRequests(writer http.ResponseWriter, request *http.Request) 
 		return redirect(writer, request, deletePath+"?"+values.Encode())
 	}
 
-	if _, err := w.store.Delete(request.Context(), choiceOf(values), newest); err != nil {
+	chosen := choiceOf(values)
+	if _, err := w.store.Delete(request.Context(), &chosen, newest); err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 

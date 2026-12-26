@@ -632,9 +632,9 @@ func TestTendsTheData(t *testing.T) {
 		command := exec.CommandContext(t.Context(), build(t), arguments...)
 		command.Stdin = strings.NewReader(input)
 
-		text, err := command.CombinedOutput()
+		text, ended := command.CombinedOutput()
 
-		return exitCode(t, err), string(text)
+		return exitCode(t, ended), string(text)
 	}
 
 	expectTool := func(want int, text, input string, arguments ...string) {

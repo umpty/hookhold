@@ -163,7 +163,7 @@ func streamBackup(ctx context.Context, opened *store.Store, directory string) (e
 	}
 
 	path := filepath.Join(directory, "backup-"+strings.ToLower(rand.Text())+".db")
-	if err := opened.Backup(ctx, path); err != nil {
+	if err = opened.Backup(ctx, path); err != nil {
 		return err //nolint:wrapcheck // it says what it was doing
 	}
 

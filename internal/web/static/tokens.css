@@ -32,11 +32,11 @@
   --color-muted: oklch(47% 0.018 258);
   --color-rule: oklch(88% 0.01 252);
   --color-border: oklch(58% 0.02 258);
-  --color-accent: oklch(50% 0.19 258);
-  --color-accent-strong: oklch(43% 0.2 262);
+  --color-accent: oklch(47% 0.095 222);
+  --color-accent-strong: oklch(39% 0.085 224);
   --color-on-accent: oklch(98.6% 0.005 250);
-  --color-focus: oklch(50% 0.19 258);
-  --color-selected: oklch(94% 0.03 256);
+  --color-focus: oklch(47% 0.095 222);
+  --color-selected: oklch(94% 0.03 218);
   --color-danger: oklch(48% 0.19 27);
   --color-warning: oklch(47% 0.1 70);
   --color-success: oklch(44% 0.11 150);
@@ -45,7 +45,7 @@
   --color-code-muted: oklch(74% 0.022 256);
   --color-code-rule: oklch(33% 0.03 262);
   --color-code-mark: oklch(80% 0.12 75);
-  --color-code-accent: oklch(80% 0.11 254);
+  --color-code-accent: oklch(81% 0.12 216);
 
   --border: 1px;
   --radius-control: 6px;
@@ -73,11 +73,11 @@
     --color-muted: oklch(73% 0.016 256);
     --color-rule: oklch(32% 0.018 260);
     --color-border: oklch(58% 0.02 258);
-    --color-accent: oklch(76% 0.12 256);
-    --color-accent-strong: oklch(83% 0.09 256);
+    --color-accent: oklch(81% 0.12 216);
+    --color-accent-strong: oklch(87% 0.09 216);
     --color-on-accent: oklch(17% 0.014 260);
-    --color-focus: oklch(76% 0.12 256);
-    --color-selected: oklch(28% 0.05 258);
+    --color-focus: oklch(81% 0.12 216);
+    --color-selected: oklch(29% 0.04 222);
     --color-danger: oklch(76% 0.14 25);
     --color-warning: oklch(82% 0.11 80);
     --color-success: oklch(79% 0.12 150);

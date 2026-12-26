@@ -249,7 +249,7 @@ func TestSaysThatItIsAReplay(t *testing.T) {
 	target := fixture.target(t, app.URL)
 	uid := fixture.add(t, "", "x")
 	fixture.attempts(t, uid, 1)
-	assert.Must(fixture.Replay(t.Context(), store.Filter{UIDs: []string{uid}}, 99, target.ID))(t)
+	assert.Must(fixture.Replay(t.Context(), &store.Filter{UIDs: []string{uid}}, 99, target.ID))(t)
 	wait(t, "the replay", func() bool { return len(app.got()) == 2 })
 
 	assert.Equal(t, "first", app.got()[0].header.Get("Hookhold-Replay"), "")

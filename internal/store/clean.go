@@ -28,9 +28,9 @@ func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) 
 	}
 
 	if len(ids) == 0 {
-		more, err := s.tidy(ctx)
+		more, failure := s.tidy(ctx)
 
-		return Cleaned{More: more}, err
+		return Cleaned{More: more}, failure
 	}
 
 	undelivered, err := s.remove(ctx, ids)
@@ -44,7 +44,7 @@ func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) 
 }
 
 // Delete removes every request that the filter finds up to a number, and tells how many.
-func (s *Store) Delete(ctx context.Context, filter Filter, newest int64) (int, error) {
+func (s *Store) Delete(ctx context.Context, filter *Filter, newest int64) (int, error) {
 	defer s.Changed.Raise()
 
 	for total := 0; ; {
@@ -96,17 +96,17 @@ func (s *Store) remove(ctx context.Context, ids []int64) (undelivered int64, err
 
 	err = s.transaction(ctx, func(transaction *sql.Tx) error {
 		for _, id := range ids {
-			result, err := transaction.ExecContext(ctx, `INSERT INTO refusals (inbox_id, reason, count, last_at)
+			result, failure := transaction.ExecContext(ctx, `INSERT INTO refusals (inbox_id, reason, count, last_at)
 				SELECT r.inbox_id, ?1, 1, ?2 FROM requests r JOIN inboxes i ON i.id = r.inbox_id AND i.deleted = 0
 				WHERE r.id = ?3 AND EXISTS (SELECT 1 FROM deliveries WHERE request_id = r.id AND state = 'waiting')
 				ON CONFLICT DO UPDATE SET count = count + 1, last_at = excluded.last_at`, expired, now, id)
-			if err != nil {
-				return wrap("clean", err)
+			if failure != nil {
+				return wrap("clean", failure)
 			}
 
-			counted, err := result.RowsAffected()
-			if err != nil {
-				return wrap("clean", err)
+			counted, failure := result.RowsAffected()
+			if failure != nil {
+				return wrap("clean", failure)
 			}
 
 			undelivered += counted

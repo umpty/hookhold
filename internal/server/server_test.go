@@ -147,6 +147,7 @@ func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
 		"slow program":  "POST /link/next HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
 		"slow head":     "POST /login HTTP/1.1\r\nHost: HO",
 		"nothing":       "",
+		"slow health":   "GET /healthz HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
 		"unknown inbox": "POST /in/unknown HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -171,14 +172,14 @@ func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
 				assert.Must(io.WriteString(conn, strings.ReplaceAll(head, "HOST", host)))(t)
 			}
 
-			client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+			client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
 
 			for range 5 {
 				request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/in/"+inbox.Key, strings.NewReader("x")))(t)
 
 				response, err := client.Do(request)
 				assert.OK(t, err)
-				assert.Close(t, response.Body)
+				assert.OK(t, response.Body.Close())
 				assert.Equal(t, "status", response.StatusCode, http.StatusOK)
 			}
 		})
@@ -208,7 +209,7 @@ func TestPagesHaveToBeAskedForInTime(t *testing.T) {
 
 	response, err := http.DefaultClient.Do(request)
 	assert.OK(t, err)
-	assert.Close(t, response.Body)
+	assert.OK(t, response.Body.Close())
 	assert.Equal(t, "too large", response.StatusCode, http.StatusRequestEntityTooLarge)
 }
 

@@ -222,6 +222,7 @@ func start(t *testing.T, limit int, seen chan<- string) net.Addr {
 	server := &http.Server{
 		ReadHeaderTimeout: patience,
 		ConnContext:       wire.Context,
+		ConnState:         wire.State,
 		Handler: wire.Keep(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 			head := slices.Clone(wire.Head(request.Context()))
 

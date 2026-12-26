@@ -33,6 +33,7 @@ const (
 	readyTime  = 2 * time.Second
 	headBytes  = 64 << 10
 	pageTime   = 10 * time.Second
+	restTime   = time.Second
 	pageBytes  = 64 << 10
 	pageShare  = 4
 	codeLength = 12
@@ -159,6 +160,7 @@ func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 		server: &http.Server{
 			Handler:           wire.Keep(s.prompt(handler)),
 			ConnContext:       wire.Context,
+			ConnState:         wire.State,
 			ReadHeaderTimeout: headTime,
 			WriteTimeout:      writeTime + headTime + writeTime,
 			IdleTimeout:       idleTime,
@@ -212,7 +214,15 @@ func (s *Server) orderly(next http.Handler) http.Handler {
 	})
 }
 
+// hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
+func hurry(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(restTime)); err != nil {
+		writer.Header().Set("Connection", "close")
+	}
+}
+
 func turnAway(writer http.ResponseWriter, status int, text string) {
+	hurry(writer)
 	writer.Header().Set("Connection", "close")
 	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	writer.Header().Set("Retry-After", "10")
@@ -255,6 +265,7 @@ func (s *Server) route(rest http.Handler) http.Handler {
 func (s *Server) health(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(writer http.ResponseWriter, _ *http.Request) {
+		hurry(writer)
 		say(writer, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", s.ready)
@@ -264,7 +275,9 @@ func (s *Server) health(next http.Handler) http.Handler {
 }
 
 func (s *Server) ready(writer http.ResponseWriter, request *http.Request) {
-	ctx, cancel := context.WithTimeout(request.Context(), readyTime)
+	hurry(writer)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), readyTime)
 	defer cancel()
 
 	fail := func(text string) {

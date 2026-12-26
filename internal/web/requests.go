@@ -63,7 +63,7 @@ func cut(text string, length int) string {
 	return text[:min(len(text), length)]
 }
 
-func queryOf(filter store.Filter) url.Values {
+func queryOf(filter *store.Filter) url.Values {
 	values := url.Values{}
 	if filter.InboxID != 0 {
 		values.Set("inbox", strconv.FormatInt(filter.InboxID, 10))
@@ -96,7 +96,7 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 		return redirect(writer, request, "/inboxes")
 	}
 
-	list, err := w.store.List(ctx, filter, before, pageLength)
+	list, err := w.store.List(ctx, &filter, before, pageLength)
 	if err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
@@ -108,7 +108,7 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 
 	content := listPage{
 		Filter: filter, Inboxes: inboxes, Page: list, Live: before == 0 && filter.Text == "", Shows: shows(), Full: usage.Full,
-		First: before == 0 && len(queryOf(filter)) == 0 && len(list.Requests) == 0,
+		First: before == 0 && len(queryOf(&filter)) == 0 && len(list.Requests) == 0,
 	}
 
 	if content.Targets, err = w.store.Targets(ctx, filter.InboxID); err != nil {
@@ -118,7 +118,7 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 	content.Preferred = preferred(content.Targets, filter.Show)
 
 	if list.Before != 0 {
-		older := queryOf(filter)
+		older := queryOf(&filter)
 		older.Set("before", strconv.FormatInt(list.Before, 10))
 		content.Older = "/?" + older.Encode()
 	}

@@ -55,10 +55,10 @@ func Dialer(reach Reach) *net.Dialer {
 
 // Check tells whether an address may be connected to.
 func Check(address netip.Addr, reach Reach) error {
-	return check(address, reach, net.InterfaceAddrs)
+	return examine(address, reach, net.InterfaceAddrs)
 }
 
-func check(address netip.Addr, reach Reach, own func() ([]net.Addr, error)) error {
+func examine(address netip.Addr, reach Reach, own func() ([]net.Addr, error)) error {
 	address = address.WithZone("").Unmap()
 
 	if within(address, never()) {
@@ -67,7 +67,7 @@ func check(address netip.Addr, reach Reach, own func() ([]net.Addr, error)) erro
 
 	// These addresses carry another one, and a gateway or the system would connect to that.
 	if inner, found := carried(address); found {
-		if err := check(inner, reach, own); err != nil {
+		if err := examine(inner, reach, own); err != nil {
 			return err
 		}
 	}

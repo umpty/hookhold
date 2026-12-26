@@ -231,13 +231,19 @@ func Context(ctx context.Context, conn net.Conn) context.Context {
 	return context.WithValue(ctx, connectionKey, conn)
 }
 
+// State notes when a connection waits for its next request. It is meant for the field ConnState of an http.Server.
+// The end of a handler would be too early, because the answer is not sent then.
+func State(conn net.Conn, state http.ConnState) {
+	if kept, ok := conn.(*connection); ok && state == http.StateIdle {
+		kept.listener.mark(kept, time.Now())
+	}
+}
+
 // Keep makes the head of each request available to the handler. It has to see every request of a connection.
 func Keep(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if conn, ok := request.Context().Value(connectionKey).(*connection); ok {
 			conn.listener.mark(conn, time.Time{})
-
-			defer func() { conn.listener.mark(conn, time.Now()) }()
 
 			if request.ContentLength < 0 {
 				writer.Header().Set("Connection", "close")

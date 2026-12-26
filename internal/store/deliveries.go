@@ -184,18 +184,19 @@ func (s *Store) SkipWaiting(ctx context.Context, targetID int64) error {
 
 // Replay sends everything that the filter finds up to a number to a target again, in the order in which it arrived,
 // and tells how many. One that still waits for this target is made due instead of being sent twice.
-func (s *Store) Replay(ctx context.Context, filter Filter, newest, targetID int64) (int, error) {
+func (s *Store) Replay(ctx context.Context, filter *Filter, newest, targetID int64) (int, error) {
 	target, err := s.Target(ctx, targetID)
 	if err != nil {
 		return 0, err
 	}
 
-	filter.InboxID = target.InboxID
+	there := *filter
+	there.InboxID = target.InboxID
 
 	var total int
 
 	for after := int64(0); ; {
-		ids, err := s.matching(ctx, filter, after, newest, replayBatch)
+		ids, err := s.matching(ctx, &there, after, newest, replayBatch)
 		if err != nil {
 			return total, err
 		}
@@ -212,7 +213,7 @@ func (s *Store) Replay(ctx context.Context, filter Filter, newest, targetID int6
 }
 
 // Count tells how many requests the filter finds up to a number.
-func (s *Store) Count(ctx context.Context, filter Filter, newest int64) (int, error) {
+func (s *Store) Count(ctx context.Context, filter *Filter, newest int64) (int, error) {
 	query, arguments := filter.query("SELECT count(*) FROM requests r JOIN inboxes i ON i.id = r.inbox_id AND i.deleted = 0", "r.id <= ?")
 
 	var count int
@@ -222,7 +223,7 @@ func (s *Store) Count(ctx context.Context, filter Filter, newest int64) (int, er
 	return count, wrap("count", err)
 }
 
-func (s *Store) matching(ctx context.Context, filter Filter, after, newest int64, limit int) ([]int64, error) {
+func (s *Store) matching(ctx context.Context, filter *Filter, after, newest int64, limit int) ([]int64, error) {
 	query, arguments := filter.query("SELECT r.id FROM requests r", "r.id > ?", "r.id <= ?")
 
 	rows, err := s.read.QueryContext(ctx, query+" ORDER BY r.id LIMIT ?", append(arguments, after, newest, limit)...)
