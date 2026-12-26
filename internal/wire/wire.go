@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+const (
+	// grace is how long a connection may take to ask for something before its place can be given away.
+	grace = time.Second
+	look  = 50 * time.Millisecond
+)
+
 type contextKey int
 
 const (
@@ -57,6 +63,7 @@ func (l *Listener) Accept() (net.Conn, error) {
 	for !l.enter(conn) {
 		select {
 		case <-l.left:
+		case <-time.After(look):
 		case <-l.closed:
 			return nil, errors.Join(net.ErrClosed, inner.Close())
 		}
@@ -88,13 +95,12 @@ func (l *Listener) enter(conn *connection) bool {
 }
 
 func (l *Listener) longestIdle() *connection {
-	var (
-		longest *connection
-		since   time.Time
-	)
+	var longest *connection
+
+	since := time.Now().Add(-grace)
 
 	for conn, at := range l.open {
-		if !at.IsZero() && (longest == nil || at.Before(since)) {
+		if !at.IsZero() && at.Before(since) {
 			longest, since = conn, at
 		}
 	}
