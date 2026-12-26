@@ -20,6 +20,7 @@ const (
 	day          = 24 * time.Hour
 	kibi         = 1 << 10
 	longestDays  = 36500
+	connections  = 2000
 	defaultPort  = "8080"
 	loopbackHost = "127.0.0.1"
 	plainScheme  = "http"
@@ -91,11 +92,13 @@ type Settings struct {
 	MinFree     int64
 	// CleanEvery is the time between two looks for webhooks that are too old. It is no option.
 	CleanEvery time.Duration
+	// Connections is how many a listener has open at once. It is no option.
+	Connections int
 }
 
 // Parse checks the settings. The function gives the text of a setting by the name of its option.
 func Parse(text func(option string) string) (*Settings, error) {
-	settings := &Settings{Listen: text("listen"), AdminListen: text("admin-listen"), CleanEvery: time.Minute}
+	settings := &Settings{Listen: text("listen"), AdminListen: text("admin-listen"), CleanEvery: time.Minute, Connections: connections}
 
 	var insecure bool
 

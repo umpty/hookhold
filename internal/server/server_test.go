@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -71,7 +72,12 @@ func (o *output) addresses(t *testing.T, count int) []string {
 func run(t *testing.T, changes ...string) (log *output, stop func()) {
 	t.Helper()
 
-	settings := assert.Must(parse(append(changes, "listen=127.0.0.1:0", "data="+t.TempDir())...))(t)
+	return runWith(t, assert.Must(parse(append(changes, "listen=127.0.0.1:0", "data="+t.TempDir())...))(t))
+}
+
+func runWith(t *testing.T, settings *server.Settings) (log *output, stop func()) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	log = &output{}
 
@@ -130,6 +136,80 @@ func TestListensTwice(t *testing.T) {
 	public, _ := answers(t, addresses[0]+"/setup")
 	pages, _ := answers(t, addresses[1]+"/setup")
 	assert.Equal(t, "pages on both", []int{public, pages}, []int{http.StatusNotFound, http.StatusOK})
+}
+
+// A stranger who sends almost nothing on many connections must not keep webhooks out.
+func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
+	t.Parallel()
+
+	for name, head := range map[string]string{
+		"slow form":     "POST /login HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\npassw",
+		"slow program":  "POST /link/next HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
+		"slow head":     "POST /login HTTP/1.1\r\nHost: HO",
+		"nothing":       "",
+		"unknown inbox": "POST /in/unknown HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			const places = 12
+
+			directory := t.TempDir()
+			opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
+			inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+			assert.OK(t, opened.Close())
+
+			settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "min-free=1M"))(t)
+			settings.Connections = places
+			log, _ := runWith(t, settings)
+			address := log.addresses(t, 1)[0]
+			host := strings.TrimPrefix(address, "http://")
+
+			for range 2 * places {
+				conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", host))(t)
+				t.Cleanup(func() { assert.Close(t, conn) })
+				assert.Must(io.WriteString(conn, strings.ReplaceAll(head, "HOST", host)))(t)
+			}
+
+			client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+
+			for range 5 {
+				request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/in/"+inbox.Key, strings.NewReader("x")))(t)
+
+				response, err := client.Do(request)
+				assert.OK(t, err)
+				assert.Close(t, response.Body)
+				assert.Equal(t, "status", response.StatusCode, http.StatusOK)
+			}
+		})
+	}
+}
+
+func TestPagesHaveToBeAskedForInTime(t *testing.T) {
+	t.Parallel()
+
+	log, _ := run(t, "min-free=1M")
+	host := strings.TrimPrefix(log.addresses(t, 1)[0], "http://")
+
+	for _, path := range []string{"/login", "/link/next", "/in/unknown"} {
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", host))(t)
+		started := time.Now()
+		assert.Must(io.WriteString(conn, "POST "+path+" HTTP/1.1\r\nHost: "+host+"\r\nContent-Length: 100\r\n\r\nx"))(t)
+
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Logf("%s: %v", path, err)
+		}
+
+		assert.True(t, path+" ends after about ten seconds", time.Since(started) < 40*time.Second)
+		assert.Close(t, conn)
+	}
+
+	request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+host+"/login", strings.NewReader(strings.Repeat("x", 65<<10))))(t)
+
+	response, err := http.DefaultClient.Do(request)
+	assert.OK(t, err)
+	assert.Close(t, response.Body)
+	assert.Equal(t, "too large", response.StatusCode, http.StatusRequestEntityTooLarge)
 }
 
 func TestIsNotReadyWhenFull(t *testing.T) {
