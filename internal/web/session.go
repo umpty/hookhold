@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -21,6 +22,7 @@ const (
 	loginPage   = "login"
 	setupPage   = "setup"
 	redirectKey = "to"
+	networkBits = 64
 )
 
 type signInForm struct {
@@ -119,7 +121,7 @@ func (w *Web) setup(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, status, setupPage, page{Title: setupTitle, Data: signInForm{Field: field, Error: problem}})
 	}
 
-	if !w.mayTry(request) {
+	if !w.mayTry(visitor(request)) {
 		return again(http.StatusTooManyRequests, "code", messageWait)
 	}
 
@@ -169,11 +171,11 @@ func (w *Web) login(writer http.ResponseWriter, request *http.Request) error {
 		return w.showStatus(writer, status, loginPage, page{Title: signInTitle, Data: signInForm{To: to, Error: problem}})
 	}
 
-	if !w.mayTry(request) {
+	if !w.mayTry(visitor(request)) {
 		return again(http.StatusTooManyRequests, messageWait)
 	}
 
-	valid, err := w.signIn(request.Context(), request.PostFormValue("password"))
+	valid, err := w.signIn(request.Context(), &w.guessing, request.PostFormValue("password"))
 	if err != nil {
 		return err
 	}
@@ -206,10 +208,23 @@ func (w *Web) logout(writer http.ResponseWriter, request *http.Request) error {
 	return redirect(writer, request, loginPath)
 }
 
-// mayTry limits how often one sender may guess a password or a code.
-func (w *Web) mayTry(request *http.Request) bool {
-	host := visitor(request)
+// Knows tells whether a request comes from somebody who is signed in. It looks at nothing but the head.
+func (w *Web) Knows(request *http.Request) bool {
+	secret := w.secret(request)
+	if secret == "" {
+		return false
+	}
 
+	valid, err := w.store.UseSession(request.Context(), secret)
+	if err != nil && request.Context().Err() == nil {
+		w.options.Log.Error("a session is not looked up", "error", err)
+	}
+
+	return valid
+}
+
+// mayTry limits how often one visitor or one session may guess a password or a code.
+func (w *Web) mayTry(who string) bool {
 	w.mutex.Lock()
 	defer w.mutex.Unlock()
 
@@ -217,10 +232,10 @@ func (w *Web) mayTry(request *http.Request) bool {
 		clear(w.senders)
 	}
 
-	limiter, found := w.senders[host]
+	limiter, found := w.senders[who]
 	if !found {
 		limiter = rate.NewLimiter(rate.Every(triesPerTime), tries)
-		w.senders[host] = limiter
+		w.senders[who] = limiter
 	}
 
 	return limiter.AllowN(w.options.Now(), 1)
@@ -228,7 +243,24 @@ func (w *Web) mayTry(request *http.Request) bool {
 
 // visitor tells who asks. Behind a proxy that is the last address the proxy wrote down, because otherwise
 // one stranger who guesses would lock everybody out. Whoever is on this side of the proxy may lie about it.
+// With IPv6 one visitor has a whole network of addresses.
 func visitor(request *http.Request) string {
+	address := remote(request)
+
+	parsed, err := netip.ParseAddr(address)
+	if err != nil || parsed.Unmap().Is4() {
+		return address
+	}
+
+	network, err := parsed.WithZone("").Prefix(networkBits)
+	if err != nil {
+		return address
+	}
+
+	return network.String()
+}
+
+func remote(request *http.Request) string {
 	host, _, err := net.SplitHostPort(request.RemoteAddr)
 	if err != nil {
 		return request.RemoteAddr

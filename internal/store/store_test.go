@@ -2,8 +2,10 @@ package store_test
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -960,9 +962,131 @@ func TestBadSignaturesDoNotFillTheStorage(t *testing.T) {
 
 	assert.Equal(t, "refused", refused, 26)
 
+	// What was refused has not taken anything from the others either.
+
 	for range 10 {
 		fixture.add(t, strings.Repeat("x", 1<<20))
 	}
+}
+
+func TestKnowsWhatTheInboxesHold(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	other := assert.Must(fixture.CreateInbox(t.Context(), "Other", signature.Scheme{}))(t)
+
+	uids := make([]string, 0, 30)
+
+	for _, result := range []signature.Result{signature.Valid, signature.Wrong, signature.Missing, signature.Unchecked, signature.Expired} {
+		for _, inbox := range []int64{fixture.inbox.ID, other.ID} {
+			for range 3 {
+				uids = append(uids, fixture.add(t, "x", signed(result), event("\u00fc"), func(one *store.Arrival) { one.InboxID, one.Path = inbox, "/\u00fc" }))
+			}
+		}
+	}
+
+	held(t, fixture.Store)
+	assert.Must(fixture.Delete(t.Context(), &store.Filter{UIDs: uids[4:20]}, 1000))(t)
+	held(t, fixture.Store)
+
+	assert.OK(t, fixture.DeleteInbox(t.Context(), other.ID))
+	fixture.clock.Move(day)
+	clean(t, fixture, 2*day)
+	held(t, fixture.Store)
+}
+
+// Everything of a request takes room, not only its body.
+func TestCountsTheWholeRequest(t *testing.T) {
+	t.Parallel()
+
+	const long = 60 << 10
+
+	opened := openAt(t, store.Options{Directory: t.TempDir(), MaxStorage: 40 << 20})
+	inbox := assert.Must(opened.CreateInbox(t.Context(), "x", signature.Scheme{}))(t)
+	text := strings.Repeat("x", long)
+
+	for name, one := range map[string]store.Arrival{"path": {Path: text}, "head": {Head: []byte(text)}, "event": {Event: text}, "method": {Method: text}} {
+		one.InboxID, one.Signature = inbox.ID, signature.Wrong
+		stored := 0
+
+		for range 60 {
+			_, err := opened.Add(&one)
+			if err == nil {
+				stored++
+			} else {
+				assert.Is(t, name, err, store.ErrUnsigned)
+			}
+		}
+
+		assert.True(t, fmt.Sprintf("%s: %d fill 2 MB", name, stored), stored > 20 && stored <= (2<<20)/long)
+
+		newest := assert.Must(opened.Newest(t.Context()))(t)
+		assert.Must(opened.Delete(t.Context(), &store.Filter{}, newest))(t)
+	}
+}
+
+// An inbox that checks nothing stores what anybody sends, so it gets a part, and leaves room for what is signed.
+func TestStrangersGetAPartOfTheStorage(t *testing.T) {
+	t.Parallel()
+
+	opened := openAt(t, store.Options{Directory: t.TempDir(), MaxStorage: 40 << 20})
+	add := func(inbox int64, result signature.Result) (stored int) {
+		for range 40 {
+			_, err := opened.Add(&store.Arrival{InboxID: inbox, Signature: result, Body: make([]byte, 1<<20)})
+			if err == nil {
+				stored++
+
+				continue
+			}
+
+			if result == signature.Unchecked {
+				assert.Is(t, "refused", err, store.ErrPart)
+
+				break
+			}
+
+			assert.Is(t, "refused", err, store.ErrFull)
+		}
+
+		return stored
+	}
+
+	inboxes := make([]int64, 0, 3)
+	for range 3 {
+		inboxes = append(inboxes, assert.Must(opened.CreateInbox(t.Context(), "x", signature.Scheme{}))(t).ID)
+	}
+
+	assert.Equal(t, "the first gets a half", add(inboxes[0], signature.Unchecked), 19)
+	assert.Equal(t, "the second gets what makes three quarters", add(inboxes[1], signature.Unchecked), 10)
+
+	signed := add(inboxes[2], signature.Valid)
+	assert.True(t, fmt.Sprintf("signed ones get the rest: %d", signed), signed >= 8 && signed <= 10)
+}
+
+// The server was killed before it noted that its clock was wrong.
+func TestPlansAgainWhatIsImpossiblyFarAway(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	target := fixture.target(t)
+	fixture.add(t, "late")
+	fixture.add(t, "in time")
+	assert.Must(fixture.KeepTime(t.Context()))(t)
+
+	due := fixture.due(t, &target)
+	fixture.finish(t, due[1], store.Waiting, 12*time.Hour)
+	fixture.clock.Set(10 * 365 * 24 * time.Hour)
+	fixture.finish(t, due[0], store.Waiting, time.Hour)
+	fixture.clock.Set(-10 * 365 * 24 * time.Hour)
+
+	assert.OK(t, fixture.Close())
+	fixture.Store = openAt(t, store.Options{Directory: fixture.directory, Now: fixture.clock.Now, Passed: fixture.clock.Passed})
+
+	assert.Equal(t, "the late one is due", fixture.due(t, &target), due[:1])
+
+	_, next, err := fixture.Due(t.Context(), &target, 2)
+	assert.OK(t, err)
+	assert.Equal(t, "the other one keeps its time", next.Sub(fixture.clock.Now()), 12*time.Hour)
 }
 
 func TestLimitsTheNumberOfBadSignatures(t *testing.T) {
@@ -1004,7 +1128,7 @@ func TestNeverGoesOverTheLimit(t *testing.T) {
 
 	for range 28 {
 		wait.Go(func() {
-			_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Unchecked, Body: make([]byte, 4<<20)})
+			_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Valid, Body: make([]byte, 4<<20)})
 			assert.True(t, "it is stored or refused because the storage is full", err == nil || errors.Is(err, store.ErrFull))
 		})
 	}
@@ -1014,7 +1138,7 @@ func TestNeverGoesOverTheLimit(t *testing.T) {
 	used := assert.Must(opened.Usage(t.Context()))(t).Used
 	assert.True(t, fmt.Sprintf("%d bytes are within the limit and use most of it", used), used <= limit && used > limit/2)
 
-	_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Unchecked, Body: []byte("small")})
+	_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Valid, Body: []byte("small")})
 	assert.Is(t, "a small one still fits", err, nil)
 }
 
@@ -1150,6 +1274,61 @@ func TestBacksUpWhileRunning(t *testing.T) {
 	assert.Must(openAt(t, store.Options{Directory: copied}).Request(t.Context(), uid))(t)
 }
 
+type closedWriter struct{ before func() }
+
+func (c closedWriter) Write([]byte) (int, error) {
+	c.before()
+
+	return 0, io.ErrClosedPipe
+}
+
+func TestLeavesNoCopyOfABackupBehind(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	fixture.add(t, "x")
+
+	copies := func() []string {
+		return assert.Must(filepath.Glob(filepath.Join(fixture.directory, "unfinished-*")))(t)
+	}
+	left := filepath.Join(fixture.directory, "unfinished-"+strings.Repeat("a", 26)+".db")
+	own := filepath.Join(fixture.directory, "unfinished-mine.db")
+
+	for _, path := range []string{left, left + ".part", own} {
+		assert.OK(t, os.WriteFile(path, []byte("x"), 0o600))
+	}
+
+	during := closedWriter{func() {
+		assert.Equal(t, "the copy and the file of the owner", len(copies()), 2)
+
+		// A server that starts now leaves the copy alone, because it is in use.
+		var whole bytes.Buffer
+
+		assert.OK(t, fixture.StreamBackup(t.Context(), &whole))
+		assert.True(t, "another backup at the same time is complete", whole.Len() > 0)
+		assert.Equal(t, "the first copy is still there", len(copies()), 2)
+	}}
+	assert.Is(t, "the reader went away", fixture.StreamBackup(t.Context(), during), io.ErrClosedPipe)
+	assert.Equal(t, "after a backup", copies(), []string{own})
+
+	assert.OK(t, os.WriteFile(left, []byte("x"), 0o600))
+	fixture.reopen(t)
+	assert.Equal(t, "after a start", copies(), []string{own})
+
+	// A reader that takes nothing does not keep the program from ending.
+	ctx, cancel := context.WithCancel(t.Context())
+	reader, writer := io.Pipe()
+
+	go func() {
+		assert.Must(reader.Read(make([]byte, 1)))(t)
+		cancel()
+	}()
+
+	assert.Is(t, "stopped", fixture.StreamBackup(ctx, writer), context.Canceled)
+	assert.Close(t, reader)
+	assert.Equal(t, "after a stop", copies(), []string{own})
+}
+
 func onlyOwner(t *testing.T, path string) {
 	t.Helper()
 
@@ -1193,7 +1372,7 @@ func TestFailedMigrationKeepsTheData(t *testing.T) {
 	options := store.Options{Directory: fixture.directory}
 
 	broken, err := store.OpenWith(t.Context(), options, step, "nonsense")
-	assert.True(t, "the message names the copy", err != nil && strings.Contains(err.Error(), "hookhold-format-1.db"))
+	assert.True(t, "the message names the copy", err != nil && strings.Contains(err.Error(), "hookhold-format-2.db"))
 	assert.OK(t, broken.Close())
 	assert.Must(openAt(t, options).Request(t.Context(), uid))(t)
 }
@@ -1219,7 +1398,7 @@ func TestMigratesAndRefusesTheOlderProgram(t *testing.T) {
 	assert.True(t, "a newer database is not changed", bytes.Equal(before, assert.Must(fs.ReadFile(files, "hookhold.db"))(t)))
 
 	older := t.TempDir()
-	copied := assert.Must(fs.ReadFile(files, "hookhold-format-1.db"))(t)
+	copied := assert.Must(fs.ReadFile(files, "hookhold-format-2.db"))(t)
 	assert.OK(t, os.WriteFile(filepath.Join(older, "hookhold.db"), copied, 0o600))
 	assert.Must(openAt(t, store.Options{Directory: older}).Request(t.Context(), uid))(t)
 }
@@ -1341,7 +1520,7 @@ func TestFlushesTheDiskBeforeItAnswers(t *testing.T) {
 func TestOpensEveryFormat(t *testing.T) {
 	t.Parallel()
 
-	const present = "testdata/format-1.db"
+	const present = "testdata/format-2.db"
 
 	if os.Getenv("HOOKHOLD_WRITE_FORMAT") != "" {
 		writeFormat(t, present)
@@ -1364,9 +1543,18 @@ func TestOpensEveryFormat(t *testing.T) {
 			assert.True(t, "the delivery failed once and still waits",
 				len(deliveries) == 1 && deliveries[0].State == store.Waiting && len(deliveries[0].Attempts) == 1 && deliveries[0].Target == sampleTarget)
 			assert.Equal(t, "password", assert.Must(opened.Password(t.Context()))(t), "example")
+			held(t, opened)
 			assert.OK(t, opened.Close())
 		}
 	}
+}
+
+func held(t *testing.T, opened *store.Store) {
+	t.Helper()
+
+	noted, found, err := opened.Held(t.Context())
+	assert.OK(t, err)
+	assert.Equal(t, "what the inboxes hold", noted, found)
 }
 
 func writeFormat(t *testing.T, path string) {

@@ -134,6 +134,15 @@ func (s *Store) Delivery(ctx context.Context, id int64) (Delivery, error) {
 	return delivery, wrap("delivery", err)
 }
 
+// Exists tells whether a delivery is still there, in whatever state. It goes when its request is deleted.
+func (s *Store) Exists(ctx context.Context, id int64) (bool, error) {
+	var found bool
+
+	err := s.read.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM deliveries WHERE id = ?)", id).Scan(&found)
+
+	return found, wrap("delivery", err)
+}
+
 // Finish notes an attempt and what follows from it. A delivery that was ended meanwhile keeps its state,
 // unless the attempt succeeded.
 func (s *Store) Finish(ctx context.Context, id int64, attempt *Attempt, outcome Outcome) error {

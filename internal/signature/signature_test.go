@@ -5,9 +5,11 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/umpty/hookhold/internal/assert"
 	"github.com/umpty/hookhold/internal/signature"
 )
 
@@ -271,4 +273,26 @@ func TestRepeatsTheChallengeOfSlack(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A header has room for a thousand signatures, and each used to cost a pass over the body.
+func TestManySignaturesCostNoMoreThanFew(t *testing.T) {
+	t.Parallel()
+
+	scheme := signature.Scheme{Provider: signature.Standard, Secrets: []string{"whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"}}
+	body := make([]byte, 4<<20)
+	check := func(count int) time.Duration {
+		header := http.Header{
+			"Webhook-Id": {"x"}, "Webhook-Timestamp": {"1700000000"},
+			"Webhook-Signature": {strings.Repeat("v1,5c9Cnd74DogrpxKfK+al4z3yHhqty83l0t9mLB08B6U= ", count)},
+		}
+		started := time.Now()
+
+		assert.Equal(t, "result", scheme.Check(header, body, time.Unix(1700000000, 0)), signature.Wrong)
+
+		return time.Since(started)
+	}
+
+	few := check(1) + check(1) + check(1)
+	assert.True(t, "a thousand cost less than thirty times one", check(1000) < 10*few)
 }

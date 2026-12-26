@@ -4,10 +4,13 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -87,13 +90,13 @@ func TestMakesRoomForNewConnections(t *testing.T) {
 	assert.True(t, "the oldest silent connection was closed", err != nil)
 }
 
-func TestLeavesConnectionsThatWorkAlone(t *testing.T) {
+func TestLeavesClaimedConnectionsAlone(t *testing.T) {
 	t.Parallel()
 
 	server := start(t, 1, nil)
 	first := dial(t, server)
-	send(t, first, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo")
-	time.Sleep(100 * time.Millisecond)
+	send(t, first, "POST /claimed HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo")
+	time.Sleep(1500 * time.Millisecond)
 
 	second := dial(t, server)
 	send(t, second, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -106,6 +109,86 @@ func TestLeavesConnectionsThatWorkAlone(t *testing.T) {
 	readAnswer(t, first)
 	assert.OK(t, second.SetReadDeadline(time.Now().Add(patience)))
 	readAnswer(t, second)
+}
+
+// Asking for something does not keep a place, or a stranger could hold all of them with half a request or many small ones.
+func TestStrangersGiveTheirPlacesAway(t *testing.T) {
+	t.Parallel()
+
+	server := start(t, 2, nil)
+	half := dial(t, server)
+	send(t, half, "POST /claimed/not HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo")
+	time.Sleep(100 * time.Millisecond)
+
+	busy := dial(t, server)
+
+	const ping = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
+
+	for range 8 {
+		send(t, busy, ping)
+		readAnswer(t, busy)
+		time.Sleep(200 * time.Millisecond)
+	}
+
+	fresh := dial(t, server)
+	send(t, fresh, ping)
+	readAnswer(t, fresh)
+
+	_, err := half.Read(make([]byte, 1))
+	assert.True(t, "half a request gave its place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
+
+	send(t, dial(t, server), ping)
+
+	// Whoever asks all the time does not become younger by that.
+	for range 30 {
+		_, err = io.WriteString(busy, ping)
+		if err == nil {
+			_, err = busy.Read(make([]byte, 1000))
+		}
+
+		if err != nil {
+			break
+		}
+
+		time.Sleep(100 * time.Millisecond)
+	}
+
+	assert.True(t, "small requests gave their place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
+}
+
+func TestLimitsTheMemoryOfHeads(t *testing.T) {
+	t.Parallel()
+
+	server := start(t, 100, nil)
+	small := dial(t, server)
+	send(t, small, "GET / HTTP/1.1\r\nHost: x\r\n")
+
+	head := "GET / HTTP/1.1\r\nHost: x\r\nX: " + strings.Repeat("x", 900<<10)
+	large := make([]net.Conn, 0, 50)
+
+	for range cap(large) {
+		conn := dial(t, server)
+		large = append(large, conn)
+
+		if _, err := io.WriteString(conn, head); err != nil {
+			t.Logf("cut while it was sent: %v", err)
+		}
+	}
+
+	cut := 0
+
+	for _, conn := range large {
+		assert.OK(t, conn.SetReadDeadline(time.Now().Add(50*time.Millisecond)))
+
+		if _, err := conn.Read(make([]byte, 1)); !errors.Is(err, os.ErrDeadlineExceeded) {
+			cut++
+		}
+	}
+
+	assert.True(t, fmt.Sprintf("%d of %d were cut", cut, len(large)), cut >= 10 && cut < len(large))
+
+	send(t, small, "\r\n")
+	readAnswer(t, small)
 }
 
 func TestHasNoHeadWithoutListener(t *testing.T) {
@@ -224,10 +307,19 @@ func start(t *testing.T, limit int, seen chan<- string) net.Addr {
 		ConnContext:       wire.Context,
 		ConnState:         wire.State,
 		Handler: wire.Keep(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+			switch request.URL.Path {
+			case "/claimed":
+				wire.Claim(request.Context())
+			case "/claimed/not":
+				wire.Claim(request.Context())
+				wire.Unclaim(request.Context())
+			default:
+			}
+
 			head := slices.Clone(wire.Head(request.Context()))
 
 			body, err := io.ReadAll(request.Body)
-			if err != nil {
+			if err != nil && request.URL.Path != "/claimed/not" {
 				t.Errorf("body: %v", err)
 			}
 

@@ -114,7 +114,7 @@ What to know:
 - A status from 200 to 299 is a success. Anything else is tried again, 13 times over about two days, and then listed as failed until you replay it. A longer `Retry-After` is respected up to 12 hours.
 - Every request arrives **at least once**. When the server dies between the answer of a target and the note of it, the request is sent again. `Hookhold-Id` is the same each time, so the target can tell.
 - Up to four requests are on their way at once, and one that fails does not hold the others. With `Keep order` a target gets one at a time in the order of arrival, and one that fails holds the ones behind it.
-- A sender that repeats an event is stored again and marked as a repeat, when the signature of the inbox is checked. `Skip repeats` leaves those out for a target that got the first one or still will.
+- A sender that repeats an event is stored again and marked as a repeat, when the signature of the inbox is checked. `Skip repeats` leaves those out for a target that got the first one or still will. Once you delete a request, nothing knows its event any more, and a repeat of it is sent.
 - Addresses in internal networks are refused unless the target allows them. The check looks at the address of the connection, so a name that changes makes no difference. Redirects are never followed. Link local addresses and the ones where clouds give out credentials are always refused.
 
 ### On your laptop
@@ -136,18 +136,21 @@ A new token ends the previous one at once. A token goes on working when the pass
 
 ### Signatures
 
-An inbox can check the signatures of Stripe, GitHub, Shopify, Slack and [Standard Webhooks](https://www.standardwebhooks.com), which Svix and others use. A request with a wrong signature is stored, answered with 401 and not forwarded. After you correct the secret, its page shows what the check says now. A replay leaves out requests with a bad signature unless you tick that you want them. Several secrets work at once while you replace one.
+An inbox can check the signatures of Stripe, GitHub, Shopify, Slack and [Standard Webhooks](https://www.standardwebhooks.com), which Svix and others use. A request with a wrong signature is stored, answered with 401 and not forwarded. A replay judges the signature by the present settings. So after you correct a wrong secret, it sends what is real and leaves out what is forged, unless you tick that you want that too. Several secrets work at once while you replace one.
 
 ### What is kept, and what is refused
 
 A sender gets its 200 after the request is flushed to the disk. A test kills the server again and again while 12 senders are busy, and another one fills the disk: every request that got a 200 is there afterwards, byte for byte.
 
 - The head is kept as the bytes that came in, with the order and case of the headers. Behind a proxy that is what the proxy sent. Of a chunked body the content is kept, without the borders of the chunks and without trailers.
-- Too large is 413, too many is 429, no room is 503, a wrong signature is 401. Each inbox counts what it refused, with the reason.
+- Too large is 413, too many per second is 429, no room is 503, a wrong signature is 401. Each inbox counts what it refused, with the reason.
 - Requests are deleted after 30 days, also those that never reached their target. Those are counted too, and named in the log. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts.
-- Requests with a bad signature may take only a small part of the storage: for each inbox 1000 of them, or 64 MB, or a twentieth of `--max-storage`. Beyond that they are still answered with 401, and only counted.
+- What strangers can take is limited for each inbox, so that whoever knows one address does not stop the others. [The table of shares](docs/architecture.md#shares) has every limit.
+- Requests with a bad signature may take only a small part of the storage: for each inbox 1000 of them, or 64 MB, or a twentieth of all there is. They have a rate of their own. Beyond that they are still answered with 401, and only counted. The list of inboxes shows how many were not kept.
+- An inbox that checks no signature may take a half of the storage, and all of those together three quarters. The rest is for webhooks with a valid signature.
+- A body has 10 seconds to arrive, and one second more for each 32 KB that came, up to a minute. When there is no room for a new one, the slowest goes.
 - You can delete requests: one, the ticked ones, or all that a filter finds.
-- Everything but webhooks gets at most a quarter of the 2000 connections and has to arrive within 10 seconds, so that slow visitors cannot keep webhooks out.
+- Everything but webhooks has to arrive within 10 seconds, and visitors who are not signed in have fewer places, apart from yours.
 
 ## Configuration
 
@@ -161,7 +164,7 @@ Every option of `hookhold serve` is also a variable. An option wins.
 | `HOOKHOLD_ADMIN_URL` | `--admin-url` | | Address of the pages, when they have their own |
 | `HOOKHOLD_DATA` | `--data` | `~/.local/share/hookhold` | Directory of the data. On macOS `~/Library/Application Support/hookhold`, on Windows `%LOCALAPPDATA%\hookhold` |
 | `HOOKHOLD_MAX_BODY` | `--max-body` | `25M` | Largest body, up to 100M |
-| `HOOKHOLD_RATE` | `--rate` | `50` | Webhooks per second for each inbox, ten times as many at once |
+| `HOOKHOLD_RATE` | `--rate` | `50` | Webhooks per second for each inbox, ten times as many at once. Bad signatures are counted apart |
 | `HOOKHOLD_KEEP` | `--keep` | `30d` | How long webhooks are kept |
 | `HOOKHOLD_MAX_STORAGE` | `--max-storage` | `10G` | Refuse webhooks when the data is this large, 0 for no limit |
 | `HOOKHOLD_MIN_FREE` | `--min-free` | `256M` | Refuse webhooks when the disk has less free than this |
@@ -183,11 +186,20 @@ hookhold password
 In the container the variable is set, and the file system is read only, so the backup goes through the standard output:
 
 ```sh
-docker compose exec -T hookhold /usr/local/bin/hookhold backup - > hookhold.db
+(umask 077 && docker compose exec -T hookhold /usr/local/bin/hookhold backup - > hookhold.db)
 docker compose exec hookhold /usr/local/bin/hookhold password
 ```
 
-To restore, stop the server, remove `hookhold.db`, `hookhold.db-wal` and `hookhold.db-shm` from the data directory, and put the backup there as `hookhold.db`. A backup holds everything, also the signing secrets.
+A backup holds everything, also the signing secrets. `umask 077` keeps the file from other users of the machine. Check the exit code: when it is not 0, the backup is not complete.
+
+To restore, stop the server, remove `hookhold.db`, `hookhold.db-wal` and `hookhold.db-shm` from the data directory, and put the backup there as `hookhold.db`. The user that runs the server has to own it. In the container:
+
+```sh
+docker compose stop
+docker run --rm --interactive --user 65532 --volumes-from "$(docker compose ps --all --quiet hookhold)" busybox \
+	sh -c 'cd /home/nonroot && rm -f hookhold.db hookhold.db-wal hookhold.db-shm && umask 077 && cat > hookhold.db' < hookhold.db
+docker compose start
+```
 
 `hookhold help <command>` describes every option and the exit codes. `hookhold completion <shell>` prints a completion script.
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"golang.org/x/crypto/argon2"
@@ -107,15 +108,15 @@ func matches(stored, password string) (bool, error) {
 	return subtle.ConstantTimeCompare(got, hash) == 1, nil
 }
 
-// signIn tells whether the password is right. Only one is checked at a time, because each takes much memory.
-func (w *Web) signIn(ctx context.Context, password string) (bool, error) {
+// signIn tells whether the password is right. The turn lets only one be checked at a time, because each takes much memory.
+func (w *Web) signIn(ctx context.Context, turn *sync.Mutex, password string) (bool, error) {
 	stored, err := w.store.Password(ctx)
 	if err != nil || stored == "" || utf8.RuneCountInString(password) > longest {
 		return false, err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	w.hashing.Lock()
-	defer w.hashing.Unlock()
+	turn.Lock()
+	defer turn.Unlock()
 
 	return matches(stored, password)
 }

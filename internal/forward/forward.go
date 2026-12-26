@@ -21,7 +21,8 @@ import (
 
 const (
 	atOnce         = 4
-	bodyMemory     = 64 << 20
+	bodyMemory     = 128 << 20
+	inboxMemory    = bodyMemory / 2
 	attemptTime    = 30 * time.Second
 	stopTime       = 5 * time.Second
 	noteEvery      = time.Second
@@ -42,12 +43,16 @@ type Forwarder struct {
 	now     func() time.Time
 	memory  *semaphore.Weighted
 	clients map[bool]*Client
+
+	mutex sync.Mutex
+	// inboxes holds the part of the memory that each inbox may use, so that a slow target does not hold up the others.
+	inboxes map[int64]*semaphore.Weighted
 }
 
 // New makes a forwarder.
 func New(storage *store.Store, log *slog.Logger, now func() time.Time) *Forwarder {
 	return &Forwarder{
-		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory),
+		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory), inboxes: map[int64]*semaphore.Weighted{},
 		clients: map[bool]*Client{false: NewClient(guard.Dialer(guard.Public)), true: NewClient(guard.Dialer(guard.Internal))},
 	}
 }
@@ -256,8 +261,29 @@ func (f *Forwarder) startDue(ctx, calling context.Context, line *line) (time.Tim
 	return next, err //nolint:wrapcheck // the storage says what it was doing
 }
 
+func (f *Forwarder) part(inbox int64) *semaphore.Weighted {
+	f.mutex.Lock()
+	defer f.mutex.Unlock()
+
+	found, known := f.inboxes[inbox]
+	if !known {
+		found = semaphore.NewWeighted(inboxMemory)
+		f.inboxes[inbox] = found
+	}
+
+	return found
+}
+
 func (f *Forwarder) deliver(ctx context.Context, target *store.Target, pending store.Pending) {
-	weight := min(pending.Size, bodyMemory)
+	weight := min(pending.Size, inboxMemory)
+
+	part := f.part(target.InboxID)
+	if err := part.Acquire(ctx, weight); err != nil {
+		return
+	}
+
+	defer part.Release(weight)
+
 	if err := f.memory.Acquire(ctx, weight); err != nil {
 		return
 	}

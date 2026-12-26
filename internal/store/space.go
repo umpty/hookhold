@@ -10,8 +10,9 @@ const spaceInterval = time.Second
 type space struct {
 	measured time.Duration
 	known    bool
-	// left is how many bytes still fit.
-	left int64
+	// total is how many bytes the data may take, and left how many still fit.
+	total int64
+	left  int64
 }
 
 // Usage is how much room the data takes. The journal comes on top, which has at most 64 MB when nothing is written.
@@ -43,29 +44,25 @@ func (s *Store) Usage(ctx context.Context) (Usage, error) {
 	return usage, nil
 }
 
-// takeRoom makes sure that so many bytes fit before they are written. It measures once a second and counts in between.
+// measure finds out once a second how much fits. In between, what is stored is counted.
 // Only the goroutine that stores arrivals calls it.
-func (s *Store) takeRoom(ctx context.Context, size int64) error {
+func (s *Store) measure(ctx context.Context) error {
 	now := s.options.Passed()
-	if !s.space.known || now-s.space.measured >= spaceInterval {
-		usage, err := s.Usage(ctx)
-		if err != nil {
-			return err
-		}
-
-		left := usage.Free - s.options.MinFree
-		if s.options.MaxStorage > 0 {
-			left = min(left, s.options.MaxStorage-usage.Used)
-		}
-
-		s.space = space{measured: now, known: true, left: left}
+	if s.space.known && now-s.space.measured < spaceInterval {
+		return nil
 	}
 
-	if size > s.space.left {
-		return ErrFull
+	usage, err := s.Usage(ctx)
+	if err != nil {
+		return err
 	}
 
-	s.space.left -= size
+	left := usage.Free - s.options.MinFree
+	if s.options.MaxStorage > 0 {
+		left = min(left, s.options.MaxStorage-usage.Used)
+	}
+
+	s.space = space{measured: now, known: true, total: max(usage.Used+left, 0), left: left}
 
 	return nil
 }

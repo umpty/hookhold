@@ -6,7 +6,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -32,6 +31,7 @@ var (
 	ErrOlder    = errors.New("the running hookhold has another version than this one")
 	ErrForeign  = errors.New("the file is not a database of hookhold")
 	ErrFull     = errors.New("the storage is full")
+	ErrPart     = errors.New("the part of the storage for requests without a checked signature is full")
 	ErrUnsigned = errors.New("the inbox holds enough with a bad signature")
 	ErrClosed   = errors.New("the storage is closed")
 	ErrNotFound = errors.New("not found")
@@ -139,7 +139,11 @@ func (s *Store) open(ctx context.Context) error {
 
 	s.read, err = connect(path, readers, []string{"_pragma=query_only(1)"})
 
-	return errors.Join(err, s.prepare(ctx, alone))
+	if err = errors.Join(err, s.prepare(ctx, alone)); err != nil || !alone {
+		return err
+	}
+
+	return s.removeLeftovers(ctx)
 }
 
 func (s *Store) prepare(ctx context.Context, alone bool) error {
@@ -217,34 +221,41 @@ func connect(path string, connections int, settings []string) (*sql.DB, error) {
 }
 
 // takeLock holds a transaction in a file of its own for as long as the program runs.
-// SQLite brings locks that work on every system and end with the process.
 func (s *Store) takeLock(ctx context.Context) (bool, error) {
-	path := s.path(lockName)
+	lock, err := lockFile(ctx, s.path(lockName), "BEGIN EXCLUSIVE")
+	s.lock = lock
+
+	return lock != nil, err
+}
+
+// lockFile holds a transaction in a file, until the database that it returns is closed. It returns nothing when another
+// program is in the way. SQLite brings locks that work on every system and end with the process.
+func lockFile(ctx context.Context, path string, begin ...string) (*sql.DB, error) {
 	if _, err := create(path); err != nil {
-		return false, err
+		return nil, err
 	}
 
 	lock, err := sql.Open("sqlite", path)
 	if err != nil {
-		return false, fmt.Errorf("lock: %w", err)
+		return nil, fmt.Errorf("lock: %w", err)
 	}
 
 	lock.SetMaxOpenConns(1)
 	lock.SetConnMaxLifetime(0)
 
-	if _, err := lock.ExecContext(ctx, "BEGIN EXCLUSIVE"); err != nil {
-		closing := lock.Close()
+	for _, statement := range begin {
+		if _, err := lock.ExecContext(ctx, statement); err != nil {
+			closing := lock.Close()
 
-		if isBusy(err) {
-			return false, wrap("lock", closing)
+			if isBusy(err) {
+				return nil, wrap("lock", closing)
+			}
+
+			return nil, errors.Join(fmt.Errorf("lock: %w", err), closing)
 		}
-
-		return false, errors.Join(fmt.Errorf("lock: %w", err), closing)
 	}
 
-	s.lock = lock
-
-	return true, nil
+	return lock, nil
 }
 
 // Close waits for what is being written and closes the file.
@@ -272,47 +283,6 @@ func (s *Store) Ready(ctx context.Context) error {
 	var one int
 
 	return wrap("read", s.read.QueryRowContext(ctx, "SELECT id FROM (SELECT 1 AS id) LIMIT 1").Scan(&one))
-}
-
-// Backup writes a complete copy to a new file, also while the server runs.
-func (s *Store) Backup(ctx context.Context, path string) error {
-	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%w: %s", ErrExists, path)
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("backup: %w", err)
-	}
-
-	return s.copyTo(ctx, path)
-}
-
-func (s *Store) copyTo(ctx context.Context, path string) error {
-	part := path + ".part"
-	if err := os.Remove(part); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("copy: %w", err)
-	}
-
-	if _, err := create(part); err != nil {
-		return err
-	}
-
-	if _, err := s.write.ExecContext(ctx, "VACUUM INTO ?", part); err != nil {
-		return errors.Join(fmt.Errorf("copy: %w", err), os.Remove(part))
-	}
-
-	if err := settle(part); err != nil {
-		return err
-	}
-
-	return wrap("copy", os.Rename(part, path))
-}
-
-func settle(path string) error {
-	file, err := os.OpenFile(path, os.O_RDWR, 0) //nolint:gosec // the path is an argument of the owner
-	if err != nil {
-		return fmt.Errorf("copy: %w", err)
-	}
-
-	return wrap("copy", errors.Join(file.Sync(), file.Close()))
 }
 
 func wrap(what string, err error) error {

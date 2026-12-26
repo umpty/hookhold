@@ -393,6 +393,41 @@ func TestSendsFourAtOnce(t *testing.T) {
 	wait(t, "all", func() bool { return len(app.got()) == 10 })
 }
 
+// The memory for bodies is shared, and a target that never answers must not keep that of other inboxes.
+func TestASlowTargetDoesNotHoldOtherInboxes(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	leave := make(chan struct{})
+	slow := newApp(t, func(http.ResponseWriter, *http.Request, string) { <-leave })
+
+	defer close(leave)
+
+	for range 3 {
+		fixture.target(t, slow.URL)
+	}
+
+	for range 2 {
+		fixture.add(t, "", strings.Repeat("x", 24<<20))
+	}
+
+	wait(t, "the slow target", func() bool { return len(slow.got()) >= 2 })
+	time.Sleep(200 * time.Millisecond)
+
+	other := assert.Must(fixture.CreateInbox(t.Context(), "Other", signature.Scheme{}))(t)
+	app := newApp(t, nil)
+	fixture.target(t, app.URL, func(target *store.Target) { target.InboxID = other.ID })
+	assert.Must(fixture.Add(&store.Arrival{
+		InboxID: other.ID, ReceivedAt: time.Now(), Method: http.MethodPost, Head: []byte("POST / HTTP/1.1\r\nHost: x\r\n\r\n"),
+		Body: make([]byte, 24<<20), Signature: signature.Unchecked,
+	}))(t)
+
+	started := time.Now()
+
+	wait(t, "the other inbox", func() bool { return len(app.got()) == 1 })
+	assert.True(t, "it did not wait for the slow one", time.Since(started) < 20*time.Second)
+}
+
 func TestPassesThePathOnWhenAsked(t *testing.T) {
 	t.Parallel()
 

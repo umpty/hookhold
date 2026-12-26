@@ -21,6 +21,7 @@ import (
 
 	"github.com/umpty/hookhold/internal/assert"
 	"github.com/umpty/hookhold/internal/intake"
+	"github.com/umpty/hookhold/internal/share"
 	"github.com/umpty/hookhold/internal/signature"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/wire"
@@ -33,6 +34,7 @@ var errDisk = errors.New("the disk is broken")
 type memory struct {
 	mutex   sync.Mutex
 	inbox   store.Inbox
+	second  store.Inbox
 	stored  []*store.Arrival
 	refused map[string]int64
 	find    error
@@ -47,11 +49,13 @@ func (m *memory) InboxByKey(_ context.Context, key string) (store.Inbox, error) 
 		return store.Inbox{}, m.find
 	}
 
-	if key != m.inbox.Key {
-		return store.Inbox{}, store.ErrNotFound
+	for _, inbox := range []store.Inbox{m.inbox, m.second} {
+		if key == inbox.Key {
+			return inbox, nil
+		}
 	}
 
-	return m.inbox, nil
+	return store.Inbox{}, store.ErrNotFound
 }
 
 func (m *memory) Add(arrival *store.Arrival) (string, error) {
@@ -109,10 +113,12 @@ type fixture struct {
 	stop    func() map[string]int64
 }
 
-func start(t *testing.T, scheme signature.Scheme, limits intake.Limits) *fixture {
+func start(t *testing.T, scheme signature.Scheme, limits *intake.Limits) *fixture {
 	t.Helper()
 
-	memory := &memory{inbox: store.Inbox{ID: 1, Key: "key", Scheme: scheme}, refused: map[string]int64{}}
+	memory := &memory{
+		inbox: store.Inbox{ID: 1, Key: "key", Scheme: scheme}, second: store.Inbox{ID: 2, Key: "second", Scheme: scheme}, refused: map[string]int64{},
+	}
 	log := slog.New(slog.DiscardHandler)
 	now := time.Now()
 	handler := intake.New(memory, limits, log, func() time.Time { return now })
@@ -142,7 +148,14 @@ func start(t *testing.T, scheme signature.Scheme, limits intake.Limits) *fixture
 	return &fixture{memory: memory, address: inner.Addr().String(), stop: stop}
 }
 
-func usual() intake.Limits { return intake.Limits{Body: 1000, Rate: 1000, Memory: 1 << 20} }
+func usual() *intake.Limits { return &intake.Limits{Body: 1000, Rate: 1000, Share: room(100, 1<<20)} }
+
+// room gives one inbox a half.
+func room(places int, memory int64) share.Limits {
+	return share.Limits{
+		Places: places, Each: places / 2, Memory: memory, EachMemory: memory / 2, Time: patience, Start: patience, Speed: 1 << 10, Grace: patience,
+	}
+}
 
 func (f *fixture) raw(t *testing.T, request string) (status int, body string, header http.Header) {
 	t.Helper()
@@ -265,6 +278,7 @@ func TestSaysWhenItIsNotStored(t *testing.T) {
 		status int
 		reason string
 	}{
+		{"part", func(m *memory) { m.add = store.ErrPart }, http.StatusServiceUnavailable, intake.Part},
 		{"full", func(m *memory) { m.add = store.ErrFull }, http.StatusServiceUnavailable, intake.Full},
 		{"broken", func(m *memory) { m.add = errDisk }, http.StatusServiceUnavailable, intake.Broken},
 		{"cannot look up", func(m *memory) { m.find = errDisk }, http.StatusServiceUnavailable, ""},
@@ -357,7 +371,7 @@ func (f *fixture) sendAll(t *testing.T, data []byte) []byte {
 func TestLimitsTheRate(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, intake.Limits{Body: 1000, Rate: 1, Memory: 1 << 20})
+	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
 	got := map[int]int{}
 
 	for range 15 {
@@ -369,7 +383,7 @@ func TestLimitsTheRate(t *testing.T) {
 		t.Errorf("answers = %v, want 10 taken and 5 refused", got)
 	}
 
-	if refused := fixture.stop(); refused[intake.TooMany] != 5 {
+	if refused := fixture.stop(); refused[intake.TooFast] != 5 {
 		t.Errorf("refused = %v", refused)
 	}
 }
@@ -377,7 +391,7 @@ func TestLimitsTheRate(t *testing.T) {
 func TestLimitsTheMemory(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, intake.Limits{Body: 1 << 20, Rate: 1000, Memory: 1 << 20})
+	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(100, 2<<20)})
 	fixture.hold, fixture.entered = make(chan struct{}), make(chan struct{}, 9)
 
 	body := strings.Repeat("x", 700<<10)
@@ -404,6 +418,122 @@ func TestLimitsTheMemory(t *testing.T) {
 	if status, _, _ := fixture.raw(t, post("/in/key", body)); status != http.StatusOK {
 		t.Errorf("after the first was done: %d", status)
 	}
+}
+
+// unfinished sends all of a request but the last byte.
+func (f *fixture) unfinished(t *testing.T, path string, size int) net.Conn {
+	t.Helper()
+
+	conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", f.address))(t)
+	t.Cleanup(func() { assert.Close(t, conn) })
+
+	request := post(path, strings.Repeat("x", size))
+	assert.Must(io.WriteString(conn, request[:len(request)-1]))(t)
+
+	return conn
+}
+
+func TestOneInboxDoesNotTakeTheRoomOfAnother(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name string
+		size int
+	}{{"memory", 200 << 10}, {"places", 10}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)})
+			slow := make([]net.Conn, 0, 12)
+			for range 12 {
+				slow = append(slow, fixture.unfinished(t, "/in/key", test.size))
+			}
+
+			time.Sleep(200 * time.Millisecond)
+
+			for range 5 {
+				status, _, _ := fixture.raw(t, post("/in/second", strings.Repeat("x", 100<<10)))
+				assert.Equal(t, "the other inbox", status, http.StatusOK)
+			}
+
+			for _, conn := range slow {
+				assert.Close(t, conn)
+			}
+		})
+	}
+}
+
+func TestSlowBodiesGoWhenOthersNeedTheRoom(t *testing.T) {
+	t.Parallel()
+
+	limits := &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)}
+	limits.Share.Grace = 100 * time.Millisecond
+
+	fixture := start(t, signature.Scheme{}, limits)
+	slow := make([]net.Conn, 0, 6)
+	for range 6 {
+		slow = append(slow, fixture.unfinished(t, "/in/key", 10))
+	}
+
+	time.Sleep(300 * time.Millisecond)
+
+	for range 5 {
+		status, _, _ := fixture.raw(t, post("/in/key", "x"))
+		assert.Equal(t, "the same inbox", status, http.StatusOK)
+	}
+
+	for _, conn := range slow {
+		assert.Close(t, conn)
+	}
+
+	assert.Equal(t, "sent away for all of them", fixture.stop()[intake.TooMany], 1)
+}
+
+func TestABodyNeedsSomeSpeed(t *testing.T) {
+	t.Parallel()
+
+	limits := usual()
+	limits.Share.Start = 200 * time.Millisecond
+
+	fixture := start(t, signature.Scheme{}, limits)
+	conn := fixture.unfinished(t, "/in/key", 10)
+	assert.OK(t, conn.SetReadDeadline(time.Now().Add(patience)))
+
+	answer, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	assert.OK(t, err)
+	assert.OK(t, answer.Body.Close())
+	assert.Equal(t, "status", answer.StatusCode, http.StatusBadRequest)
+	assert.Equal(t, "refused", fixture.stop()[intake.Incomplete], 1)
+}
+
+func TestJunkDoesNotSpendTheRateOfTheSender(t *testing.T) {
+	t.Parallel()
+
+	const secret = "It's a Secret to Everybody"
+
+	fixture := start(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{secret}}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
+	mac := hmac.New(sha256.New, []byte(secret))
+	assert.Must(io.WriteString(mac, "x"))(t)
+
+	good := "X-Hub-Signature-256: sha256=" + hex.EncodeToString(mac.Sum(nil))
+	send := func(header string, count int) map[int]int {
+		got := map[int]int{}
+
+		for range count {
+			status, _, _ := fixture.raw(t, post("/in/key", "x", header))
+			got[status]++
+		}
+
+		return got
+	}
+
+	assert.Equal(t, "junk", send("X-Hub-Signature-256: sha256=00", 30), map[int]int{http.StatusUnauthorized: 30})
+	assert.Equal(t, "signed", send(good, 12), map[int]int{http.StatusOK: 10, http.StatusTooManyRequests: 2})
+	assert.Equal(t, "stored", len(fixture.stored), 20)
+
+	refused := fixture.stop()
+	assert.Equal(t, "junk that was only counted", refused[intake.Unsigned], 20)
+	assert.Equal(t, "signed ones over the rate", refused[intake.TooFast], 2)
 }
 
 func TestStoresWhatIsSignedBadly(t *testing.T) {

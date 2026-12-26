@@ -20,7 +20,11 @@ const (
 	// grace is how long a connection may take to ask for something before its place can be given away.
 	grace = time.Second
 	look  = 50 * time.Millisecond
+	// headMemory is how many bytes of heads that nobody has looked at yet are kept over all connections.
+	headMemory = 32 << 20
 )
+
+var errHeads = errors.New("too many heads at once")
 
 type contextKey int
 
@@ -35,19 +39,25 @@ type Listener struct {
 
 	limit int
 
-	mutex sync.Mutex
-	// open holds the connections. The time is when one stopped to work on a request, or zero while it does.
-	open   map[*connection]time.Time
+	mutex  sync.Mutex
+	open   map[*connection]*place
+	heads  int64
 	left   chan struct{}
 	closed chan struct{}
 	once   sync.Once
 }
 
-// Listen wraps a listener. Beyond the limit a new connection takes the place of the one that has been without a request
-// for the longest time. Otherwise somebody could hold every place by saying nothing.
+type place struct {
+	// since is when the connection came or when its latest claim ended. It is zero while it is claimed.
+	since time.Time
+	head  int64
+}
+
+// Listen wraps a listener. Beyond the limit a new connection takes the place of the one that nobody has claimed for the
+// longest time. Otherwise somebody could hold every place, by saying nothing or by asking for things that are open to all.
 func Listen(inner net.Listener, limit int) *Listener {
 	return &Listener{
-		Listener: inner, limit: limit, open: map[*connection]time.Time{}, left: make(chan struct{}, 1), closed: make(chan struct{}),
+		Listener: inner, limit: limit, open: map[*connection]*place{}, left: make(chan struct{}, 1), closed: make(chan struct{}),
 	}
 }
 
@@ -77,54 +87,96 @@ func (l *Listener) enter(conn *connection) bool {
 	defer l.mutex.Unlock()
 
 	if len(l.open) >= l.limit {
-		idle := l.longestIdle()
-		if idle == nil {
-			return false
-		}
-
-		delete(l.open, idle)
-
-		if err := idle.Conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		stranger := l.longestStranger()
+		if stranger == nil || !l.end(stranger) {
 			return false
 		}
 	}
 
-	l.open[conn] = time.Now()
+	l.open[conn] = &place{since: time.Now()}
 
 	return true
 }
 
-func (l *Listener) longestIdle() *connection {
+func (l *Listener) longestStranger() *connection {
 	var longest *connection
 
 	since := time.Now().Add(-grace)
 
-	for conn, at := range l.open {
-		if !at.IsZero() && at.Before(since) {
-			longest, since = conn, at
+	for conn, place := range l.open {
+		if !place.since.IsZero() && place.since.Before(since) {
+			longest, since = conn, place.since
 		}
 	}
 
 	return longest
 }
 
-// mark notes when a connection became idle, or that it works when the time is zero.
-func (l *Listener) mark(conn *connection, idle time.Time) {
+// end closes a connection to make room. The caller holds the lock.
+func (l *Listener) end(conn *connection) bool {
+	l.remove(conn)
+
+	err := conn.Conn.Close()
+
+	return err == nil || errors.Is(err, net.ErrClosed)
+}
+
+func (l *Listener) remove(conn *connection) {
+	if place, found := l.open[conn]; found {
+		l.heads -= place.head
+		delete(l.open, conn)
+	}
+}
+
+// mark notes when the claim of a connection ended, or that somebody claimed it when the time is zero.
+func (l *Listener) mark(conn *connection, since time.Time) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
-	if _, found := l.open[conn]; found {
-		l.open[conn] = idle
+	if place, found := l.open[conn]; found && (since.IsZero() || place.since.IsZero()) {
+		place.since = since
 	}
 
 	l.wake()
+}
+
+// weigh notes how many bytes of a head a connection holds. When all of them hold too much, the one with the most ends.
+func (l *Listener) weigh(conn *connection, head int64) error {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	own, found := l.open[conn]
+	if !found {
+		return errHeads
+	}
+
+	l.heads += head - own.head
+	own.head = head
+
+	for l.heads > headMemory {
+		largest := conn
+
+		for other, place := range l.open {
+			if place.head > l.open[largest].head {
+				largest = other
+			}
+		}
+
+		l.end(largest)
+
+		if largest == conn {
+			return errHeads
+		}
+	}
+
+	return nil
 }
 
 func (l *Listener) leave(conn *connection) {
 	l.mutex.Lock()
 	defer l.mutex.Unlock()
 
-	delete(l.open, conn)
+	l.remove(conn)
 	l.wake()
 }
 
@@ -159,7 +211,14 @@ func (c *connection) Read(into []byte) (int, error) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
+	before := cap(c.kept)
 	c.keep(into[:count])
+
+	if cap(c.kept) != before {
+		if failure := c.listener.weigh(c, int64(cap(c.kept))); failure != nil {
+			return 0, failure
+		}
+	}
 
 	return count, err //nolint:wrapcheck // the HTTP server compares it
 }
@@ -210,6 +269,11 @@ func (c *connection) take(length int64) []byte {
 		c.keep(rest)
 	}
 
+	if err := c.listener.weigh(c, int64(cap(c.kept))); err != nil {
+		// The connection is closed, which the next read or the answer will find out.
+		return head
+	}
+
 	return head
 }
 
@@ -245,12 +309,22 @@ func State(conn net.Conn, state http.ConnState) {
 	}
 }
 
+// Claim keeps the connection of a request open until its answer is sent. It is for whoever is known, or got a share.
+func Claim(ctx context.Context) { markContext(ctx, time.Time{}) }
+
+// Unclaim ends a claim early, because the request turned out to deserve none.
+func Unclaim(ctx context.Context) { markContext(ctx, time.Now()) }
+
+func markContext(ctx context.Context, since time.Time) {
+	if conn, ok := ctx.Value(connectionKey).(*connection); ok {
+		conn.listener.mark(conn, since)
+	}
+}
+
 // Keep makes the head of each request available to the handler. It has to see every request of a connection.
 func Keep(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if conn, ok := request.Context().Value(connectionKey).(*connection); ok {
-			conn.listener.mark(conn, time.Time{})
-
 			if request.ContentLength < 0 {
 				writer.Header().Set("Connection", "close")
 			}

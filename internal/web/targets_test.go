@@ -251,6 +251,35 @@ func TestAsksBeforeItSendsABadSignature(t *testing.T) {
 	assert.Equal(t, "with a tick", site.states(t, forged), "1waiting ")
 }
 
+// After a wrong secret is corrected, what is real has to be told from what is forged.
+func TestReplaysWhatTheCorrectedSecretAccepts(t *testing.T) {
+	t.Parallel()
+
+	site := signedIn(t)
+	inbox := site.inbox(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{"another"}})
+	assert.Must(site.CreateTarget(t.Context(), &store.Target{InboxID: inbox.ID, Name: "App", Kind: store.Connection}))(t)
+
+	const digest = "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
+
+	add := func(digest string) string {
+		return assert.Must(site.Add(&store.Arrival{
+			InboxID: inbox.ID, ReceivedAt: time.Now(), Signature: signature.Wrong, Body: []byte("Hello, World!"),
+			Head: []byte("POST / HTTP/1.1\r\nHost: x\r\nX-Hub-Signature-256: sha256=" + digest + "\r\n\r\n"),
+		}))(t)
+	}
+	good, forged, second := add(digest), add(strings.Repeat("0", 64)), add(digest)
+
+	asked := site.post(t, "/replay", "all", ticked, "target", "1", "show", "unsigned", "inbox", "1")
+	contains(t, site.get(t, asked.to), http.StatusOK, "0 requests are sent again", "3 requests with a bad signature too")
+
+	site.post(t, firstInbox, "name", "x", "provider", "github", "secrets", "It's a Secret to Everybody")
+	contains(t, site.get(t, asked.to), http.StatusOK, "2 requests are sent again", "1 request with a bad signature too")
+	site.agree(t, asked.to)
+	assert.Equal(t, "states", []string{site.states(t, good), site.states(t, forged), site.states(t, second)}, []string{"1waiting ", "", "1waiting "})
+
+	leads(t, site.post(t, "/replay", chosen, good, "from", "request", "target", "1"), "/requests/"+good+"#deliveries")
+}
+
 func TestDeletesRequests(t *testing.T) {
 	t.Parallel()
 

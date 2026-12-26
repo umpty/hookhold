@@ -451,6 +451,66 @@ func TestAReplacedTokenGetsNothing(t *testing.T) {
 	assert.Contains(t, text, "secret payload")
 }
 
+// Nothing arrives here, so only the new token can end the wait.
+func TestANewTokenWakesWhoWaitsWithTheOldOne(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	answers := make(chan int, 1)
+
+	go func() {
+		status, _ := fixture.ask(t, link.NextPath, fixture.token, "")
+		answers <- status
+	}()
+
+	wait(t, "the connection", func() bool { return fixture.hub.Connected(fixture.target.ID) })
+	time.Sleep(100 * time.Millisecond)
+
+	started := time.Now()
+
+	assert.Must(fixture.NewToken(t.Context(), fixture.target.ID))(t)
+	assert.Equal(t, "status", <-answers, http.StatusUnauthorized)
+	assert.True(t, "it is told at once and not after the usual wait", time.Since(started) < 10*time.Second)
+}
+
+func TestADeletedWebhookDoesNotHoldTheNext(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name string
+		end  func(*testing.T, *fixture, string)
+	}{
+		{"deleted", func(t *testing.T, fixture *fixture, uid string) {
+			t.Helper()
+			assert.Must(fixture.Delete(t.Context(), &store.Filter{UIDs: []string{uid}}, 1))(t)
+		}},
+		{"skipped and reported", func(t *testing.T, fixture *fixture, _ string) {
+			t.Helper()
+			assert.OK(t, fixture.SkipWaiting(t.Context(), fixture.target.ID))
+
+			status, _ := fixture.ask(t, "/link/result", fixture.token, `{"delivery":1,"status":200}`)
+			assert.Equal(t, "report", status, http.StatusGone)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := start(t, func(target *store.Target) { target.KeepOrder = true })
+			first := fixture.add(t, "", "first")
+			_, text := fixture.ask(t, link.NextPath, fixture.token, "")
+			assert.Contains(t, text, "first")
+
+			test.end(t, fixture, first)
+			fixture.add(t, "", "second")
+
+			started := time.Now()
+			_, text = fixture.ask(t, link.NextPath, fixture.token, "")
+			assert.Contains(t, text, "second")
+			assert.True(t, "it comes at once", time.Since(started) < 10*time.Second)
+		})
+	}
+}
+
 func TestGivesOutFourAtOnce(t *testing.T) {
 	t.Parallel()
 
