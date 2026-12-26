@@ -116,25 +116,44 @@ func TestStrangersGiveTheirPlacesAway(t *testing.T) {
 	t.Parallel()
 
 	server := start(t, 2, nil)
-	half, busy := dial(t, server), dial(t, server)
+	half := dial(t, server)
 	send(t, half, "POST /claimed/not HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo")
+	time.Sleep(100 * time.Millisecond)
+
+	busy := dial(t, server)
+
+	const ping = "GET / HTTP/1.1\r\nHost: x\r\n\r\n"
 
 	for range 8 {
-		send(t, busy, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		send(t, busy, ping)
 		readAnswer(t, busy)
 		time.Sleep(200 * time.Millisecond)
 	}
 
-	for range 2 {
-		fresh := dial(t, server)
-		send(t, fresh, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-		readAnswer(t, fresh)
+	fresh := dial(t, server)
+	send(t, fresh, ping)
+	readAnswer(t, fresh)
+
+	_, err := half.Read(make([]byte, 1))
+	assert.True(t, "half a request gave its place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
+
+	send(t, dial(t, server), ping)
+
+	// Whoever asks all the time does not become younger by that.
+	for range 30 {
+		_, err = io.WriteString(busy, ping)
+		if err == nil {
+			_, err = busy.Read(make([]byte, 1000))
+		}
+
+		if err != nil {
+			break
+		}
+
+		time.Sleep(100 * time.Millisecond)
 	}
 
-	for _, conn := range []net.Conn{half, busy} {
-		_, err := conn.Read(make([]byte, 1))
-		assert.True(t, "the place was given away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
-	}
+	assert.True(t, "small requests gave their place away", err != nil && !errors.Is(err, os.ErrDeadlineExceeded))
 }
 
 func TestLimitsTheMemoryOfHeads(t *testing.T) {

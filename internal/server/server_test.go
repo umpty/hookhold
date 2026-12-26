@@ -1,6 +1,7 @@
 package server_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -184,6 +186,111 @@ func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
 			}
 		})
 	}
+}
+
+type known struct {
+	host, cookie, token string
+}
+
+// small starts a server with so few places that a few strangers fill them.
+func small(t *testing.T) *known {
+	t.Helper()
+
+	directory := t.TempDir()
+	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
+	inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+	target := assert.Must(opened.CreateTarget(t.Context(), &store.Target{InboxID: inbox.ID, Name: "Laptop", Kind: store.Connection}))(t)
+	token := assert.Must(opened.NewToken(t.Context(), target.ID))(t)
+
+	assert.OK(t, opened.SetPassword(t.Context(), "x"))
+	session := assert.Must(opened.NewSession(t.Context()))(t)
+	assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now(), Signature: signature.Unchecked}))(t)
+	assert.OK(t, opened.Close())
+
+	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "min-free=1M"))(t)
+	settings.Connections = 16
+	log, _ := runWith(t, settings)
+
+	return &known{host: strings.TrimPrefix(log.addresses(t, 1)[0], "http://"), cookie: "hookhold=" + session, token: token}
+}
+
+// open sends the start of a request and leaves the connection open.
+func (k *known) open(t *testing.T, line, header, body string) net.Conn {
+	t.Helper()
+
+	conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", k.host))(t)
+	t.Cleanup(func() { assert.Close(t, conn) })
+	assert.OK(t, conn.SetDeadline(time.Now().Add(patience)))
+	assert.Must(io.WriteString(conn, line+" HTTP/1.1\r\nHost: "+k.host+"\r\n"+header+"\r\n\r\n"+body))(t)
+
+	return conn
+}
+
+func status(t *testing.T, conn net.Conn) int {
+	t.Helper()
+
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	assert.OK(t, err)
+	assert.OK(t, response.Body.Close())
+
+	return response.StatusCode
+}
+
+func TestStrangersTakeNoPlaceOfThoseWhoAreKnown(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct{ name, slow, line, header string }{
+		{"pages", "POST /login", "GET /settings", "Cookie: "},
+		{"programs", "POST /link/next", "POST /link/next", "Content-Length: 0\r\nAuthorization: Bearer "},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			known := small(t)
+			header := test.header + known.cookie
+
+			if test.name != "pages" {
+				header = test.header + known.token
+			}
+
+			for range 4 {
+				known.open(t, test.slow, "Content-Length: 100", "x")
+			}
+
+			time.Sleep(100 * time.Millisecond)
+			assert.Equal(t, "status", status(t, known.open(t, test.line, header, "")), http.StatusOK)
+		})
+	}
+}
+
+func TestAnUnknownTokenIsRefusedBeforeTheBody(t *testing.T) {
+	t.Parallel()
+
+	known := small(t)
+	started := time.Now()
+	assert.Equal(t, "status", status(t, known.open(t, "POST /link/next", "Content-Length: 1000", "x")), http.StatusUnauthorized)
+	assert.True(t, "at once", time.Since(started) < 8*time.Second)
+}
+
+func TestStrangersDoNotPushTheOwnerOut(t *testing.T) {
+	t.Parallel()
+
+	known := small(t)
+	live := known.open(t, "GET /live", "Cookie: "+known.cookie, "")
+	assert.Must(live.Read(make([]byte, 1<<10)))(t)
+
+	for range 3 {
+		for range 20 {
+			known.open(t, "GET /healthz", "Content-Length: 100", "x")
+		}
+
+		time.Sleep(1200 * time.Millisecond)
+	}
+
+	assert.OK(t, live.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
+
+	_, err := io.Copy(io.Discard, live)
+	assert.Is(t, "the page is still connected", err, os.ErrDeadlineExceeded)
 }
 
 func TestPagesHaveToBeAskedForInTime(t *testing.T) {
