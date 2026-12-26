@@ -145,7 +145,7 @@ func (s *Store) List(ctx context.Context, filter Filter, before int64, limit int
 func (s *Store) search(ctx context.Context, filter Filter, before int64, limit int) (Page, error) {
 	var found Page
 
-	started := time.Now()
+	started := s.options.Now()
 
 	for before > 1 {
 		missing := limit - len(found.Requests)
@@ -171,7 +171,7 @@ func (s *Store) search(ctx context.Context, filter Filter, before int64, limit i
 
 		before = from
 
-		if before > 1 && time.Since(started) > searchTime {
+		if before > 1 && s.options.Now().Sub(started) > searchTime {
 			found.Before = before
 			found.SearchedTo, err = s.timeOf(ctx, before)
 

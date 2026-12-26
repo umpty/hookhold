@@ -58,12 +58,14 @@ type Options struct {
 	SetupCode string
 	Log       *slog.Logger
 	Now       func() time.Time
+	// Connected tells whether the program of a target is connected right now.
+	Connected func(target int64) bool
 }
 
 // Web serves the pages.
 type Web struct {
 	store   *store.Store
-	options Options
+	options *Options
 	pages   map[string]*template.Template
 	assets  map[string]asset
 	handler http.Handler
@@ -81,7 +83,7 @@ type asset struct {
 }
 
 // New prepares the pages.
-func New(storage *store.Store, options Options) (*Web, error) {
+func New(storage *store.Store, options *Options) (*Web, error) {
 	web := &Web{
 		store: storage, options: options,
 		pages: map[string]*template.Template{}, assets: map[string]asset{},
@@ -139,6 +141,9 @@ func (w *Web) loadPages() error {
 		"plain":   plainText,
 		"add":     func(sum int, count int64) int { return sum + int(count) },
 		"host":    hostOf,
+		"connected": func(target store.TargetState) bool {
+			return target.Kind == store.Connection && w.options.Connected(target.ID)
+		},
 		"answer":  func(content []byte) []span { return visible(strings.ReplaceAll(string(content), "\r\n", "\n"), "\n\t") },
 		"visible": func(text string) []span { return visible(text, "") },
 		"path":    func(path string) []span { return visible(maskQuery(path, masked), "") },
@@ -187,6 +192,7 @@ func (w *Web) routes() http.Handler {
 		"POST /targets/{id}":         w.updateTarget,
 		"POST /targets/{id}/pause":   w.pauseTarget,
 		"POST /targets/{id}/retry":   w.retryTarget,
+		"POST /targets/{id}/token":   w.newToken,
 		"GET /targets/{id}/skip":     w.showSkipTarget,
 		"POST /targets/{id}/skip":    w.skipTarget,
 		"GET /targets/{id}/delete":   w.showDeleteTarget,

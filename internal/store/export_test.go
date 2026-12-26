@@ -20,3 +20,12 @@ func (s *Store) Exec(ctx context.Context, query string) error {
 
 	return err //nolint:wrapcheck // only for tests
 }
+
+// Pragma returns a setting of the connection that writes.
+func (s *Store) Pragma(ctx context.Context, name string) (string, error) {
+	var value string
+
+	err := s.write.QueryRowContext(ctx, "PRAGMA "+name).Scan(&value)
+
+	return value, err //nolint:wrapcheck // only for tests
+}

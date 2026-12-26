@@ -48,9 +48,10 @@ func open(t *testing.T) *site {
 	server := httptest.NewUnstartedServer(nil)
 	own := &url.URL{Scheme: "http", Host: server.Listener.Addr().String()}
 
-	pages, err := web.New(storage, web.Options{
+	pages, err := web.New(storage, &web.Options{
 		URL: own, Public: &url.URL{Scheme: "https", Host: "hooks.example.com"}, Keep: 30 * 24 * time.Hour, Version: "v1",
 		SetupCode: code, Log: slog.New(slog.DiscardHandler), Now: func() time.Time { return time.Unix(0, 0) },
+		Connected: func(target int64) bool { return target == 2 },
 	})
 	assert.OK(t, err)
 
@@ -227,6 +228,10 @@ func TestLimitsGuesses(t *testing.T) {
 	}
 
 	contains(t, site.post(t, "/login", passwordName, phrase), http.StatusTooManyRequests, "Too many attempts")
+
+	request := site.request(t, http.MethodPost, "/login", url.Values{passwordName: {phrase}})
+	request.Header.Set("X-Forwarded-For", "192.0.2.1, 192.0.2.7")
+	leads(t, site.do(t, request), "/")
 }
 
 func TestEverythingNeedsASession(t *testing.T) {
@@ -579,7 +584,7 @@ func TestSecuresTheCookieOverHTTPS(t *testing.T) {
 	defer assert.Close(t, storage)
 
 	own := &url.URL{Scheme: "https", Host: "hooks.example.com"}
-	pages, err := web.New(storage, web.Options{URL: own, Public: own, SetupCode: code, Log: slog.New(slog.DiscardHandler), Now: time.Now})
+	pages, err := web.New(storage, &web.Options{URL: own, Public: own, SetupCode: code, Log: slog.New(slog.DiscardHandler), Now: time.Now})
 	assert.OK(t, err)
 
 	form := url.Values{"code": {code}, passwordName: {phrase}}

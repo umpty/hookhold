@@ -25,6 +25,7 @@ type Delivery struct {
 	Content
 
 	ID         int64
+	TargetID   int64
 	UID        string
 	Method     string
 	Path       string
@@ -123,10 +124,10 @@ func (s *Store) Delivery(ctx context.Context, id int64) (Delivery, error) {
 		received int64
 	)
 
-	err := s.read.QueryRowContext(ctx, `SELECT d.id, r.uid, r.method, r.path, r.received_at, d.tries, d.replay, c.head, c.body,
+	err := s.read.QueryRowContext(ctx, `SELECT d.id, d.target_id, r.uid, r.method, r.path, r.received_at, d.tries, d.replay, c.head, c.body,
 		(SELECT count(*) + 1 FROM attempts WHERE delivery_id = d.id)
 		FROM deliveries d JOIN requests r ON r.id = d.request_id JOIN contents c ON c.request_id = r.id
-		WHERE d.id = ? AND d.state = 'waiting'`, id).Scan(&delivery.ID, &delivery.UID, &delivery.Method, &delivery.Path, &received,
+		WHERE d.id = ? AND d.state = 'waiting'`, id).Scan(&delivery.ID, &delivery.TargetID, &delivery.UID, &delivery.Method, &delivery.Path, &received,
 		&delivery.Tries, &delivery.Replay, &delivery.Head, &delivery.Body, &delivery.Attempt)
 	delivery.ReceivedAt = fromStamp(received)
 

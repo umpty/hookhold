@@ -48,17 +48,18 @@ type Forwarder struct {
 func New(storage *store.Store, log *slog.Logger, now func() time.Time) *Forwarder {
 	return &Forwarder{
 		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory),
-		clients: map[bool]*http.Client{false: client(guard.Public), true: client(guard.Internal)},
+		clients: map[bool]*http.Client{false: Client(guard.Dialer(guard.Public)), true: Client(guard.Dialer(guard.Internal))},
 	}
 }
 
-func client(reach guard.Reach) *http.Client {
+// Client makes an HTTP client that reports what a target says, redirects included, and does nothing beyond that.
+func Client(dialer *net.Dialer) *http.Client {
 	return &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		Transport: &http.Transport{
 			// A proxy from the environment would connect in our place, and nobody would check where to.
 			Proxy:                  nil,
-			DialContext:            guard.Dialer(reach).DialContext,
+			DialContext:            dialer.DialContext,
 			ForceAttemptHTTP2:      true,
 			DisableCompression:     true,
 			MaxIdleConnsPerHost:    idlePerHost,
@@ -244,7 +245,7 @@ func (f *Forwarder) deliver(ctx context.Context, target *store.Target, pending s
 		return
 	}
 
-	attempt, after := f.call(ctx, target, &delivery)
+	attempt, after := Send(ctx, f.clients[target.Internal], target, &delivery)
 
 	if ctx.Err() != nil && attempt.Error != "" {
 		// The server stops. The webhook still waits and is sent again after the next start.
@@ -275,8 +276,9 @@ func (f *Forwarder) note(ctx context.Context, target *store.Target, delivery *st
 	}
 }
 
-func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *store.Delivery) (*store.Attempt, time.Duration) {
-	started := f.now()
+// Send calls a target once and returns what happened, and how long the target wants to be left alone.
+func Send(ctx context.Context, client *http.Client, target *store.Target, delivery *store.Delivery) (*store.Attempt, time.Duration) {
+	started := time.Now()
 	attempt := &store.Attempt{StartedAt: started}
 
 	ctx, cancel := context.WithTimeout(ctx, attemptTime)
@@ -289,9 +291,8 @@ func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *st
 		return attempt, 0
 	}
 
-	clocked := time.Now()
-	response, err := f.clients[target.Internal].Do(request)
-	attempt.Duration = time.Since(clocked)
+	response, err := client.Do(request)
+	attempt.Duration = time.Since(started)
 
 	if err != nil {
 		attempt.Error = Reason(err)
@@ -301,10 +302,11 @@ func (f *Forwarder) call(ctx context.Context, target *store.Target, delivery *st
 
 	attempt.Status = response.StatusCode
 	attempt.Error = Judge(response.StatusCode)
-	attempt.Answer, err = io.ReadAll(io.LimitReader(response.Body, answerBytes))
 
-	if err = errors.Join(err, response.Body.Close()); err != nil {
-		f.log.Debug("an answer broke off", "target", target.ID, "error", err)
+	// A target that took the webhook has it, also when its answer breaks off.
+	attempt.Answer, err = io.ReadAll(io.LimitReader(response.Body, answerBytes))
+	if err = errors.Join(err, response.Body.Close()); err != nil && len(attempt.Answer) == 0 {
+		attempt.Answer = []byte("(the answer broke off)")
 	}
 
 	return attempt, retryAfter(response.Header, started)

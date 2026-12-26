@@ -8,16 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/cookiejar"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -31,8 +34,13 @@ import (
 const (
 	patience = 2 * time.Minute
 	phrase   = "a quiet lamp in june"
-	windows  = "windows"
 	serving  = "serve"
+	waiting  = "listen"
+	changing = "password"
+	dataFlag = "--data"
+	portFlag = "--listen"
+	program  = "http://localhost"
+	nameKey  = "name"
 )
 
 // One program at a time: they all write their coverage to the same file, and two at once get in each other's way.
@@ -65,7 +73,24 @@ func TestAnswersArguments(t *testing.T) {
 		{name: "argument too many", arguments: []string{serving, "x"}, code: 2, stderr: "usage: hookhold serve"},
 		{name: "bad setting", arguments: []string{serving, "--rate", "0"}, code: 2, stderr: `--rate "0" is out of range`},
 		{name: "bad variable", arguments: []string{serving}, environment: []string{"HOOKHOLD_KEEP=x"}, code: 2, stderr: `--keep "x" needs a time`},
-		{name: "no such address", arguments: []string{serving, "--listen", "192.0.2.1:1", "--data", t.TempDir()}, code: 1, stderr: "listen"},
+		{name: "listen without a server", arguments: []string{waiting, program}, code: 2, stderr: "needs the address of the server"},
+		{name: "listen without a target", arguments: []string{waiting}, code: 2, stderr: "usage: hookhold listen <address>"},
+		{name: "listen to nothing", arguments: []string{waiting, "localhost:3000"}, code: 2, stderr: "needs an address"},
+		{
+			name: "listen without a token", arguments: []string{waiting, program}, environment: []string{"HOOKHOLD_SERVER=https://x.example"},
+			code: 2, stderr: "needs a token",
+		},
+		{
+			name: "listen in the open", arguments: []string{waiting, program, "--server", "http://x.example"},
+			environment: []string{"HOOKHOLD_TOKEN=x"}, code: 2, stderr: "over plain HTTP",
+		},
+		{name: "no token file", arguments: []string{waiting, program, "--server", "https://x.example", "--token-file", "/nothing"}, code: 1, stderr: "token:"},
+		{name: "password of nobody", arguments: []string{changing}, code: 2, stderr: "needs a password"},
+		{name: "backup of nothing", arguments: []string{"backup", "x", dataFlag, t.TempDir()}, code: 1, stderr: "there is no data in this directory"},
+		{name: "backup to nowhere", arguments: []string{"backup"}, code: 2, stderr: "usage: hookhold backup <file>"},
+		{name: "health of nothing", arguments: []string{"health", portFlag, "127.0.0.1:1"}, code: 1, stderr: "refused"},
+		{name: "health of nonsense", arguments: []string{"health", portFlag, "x"}, code: 2, stderr: portFlag},
+		{name: "no such address", arguments: []string{serving, portFlag, "192.0.2.1:1", dataFlag, t.TempDir()}, code: 1, stderr: "listen"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -124,7 +149,7 @@ func TestStopsQuietlyWhenOutputIsClosed(t *testing.T) {
 	command.Stderr = &stderr
 
 	err = run(command)
-	if runtime.GOOS == windows {
+	if runtime.GOOS == "windows" {
 		check(t, err)
 	} else if !killedBy(err, syscall.SIGPIPE) {
 		t.Errorf("run: %v, want %v", err, syscall.SIGPIPE)
@@ -174,10 +199,13 @@ type owner struct {
 func serve(t *testing.T, data string, arguments ...string) *server {
 	t.Helper()
 
+	//nolint:gosec // it runs the program that was built here
 	command := exec.CommandContext(context.WithoutCancel(t.Context()), build(t),
-		append([]string{serving, "--listen", "127.0.0.1:0", "--data", data, "--min-free", "1M"}, arguments...)...)
+		append([]string{serving, portFlag, "127.0.0.1:0", dataFlag, data, "--min-free", "1M"}, arguments...)...)
 	running := &server{command: command, notes: &notes{}, done: make(chan error, 1)}
 	command.Stderr = running.notes
+
+	prepare(command)
 
 	stdout, err := command.StdoutPipe()
 	check(t, err)
@@ -235,13 +263,7 @@ func (s *server) kill(t *testing.T) {
 func (s *server) stop(t *testing.T) {
 	t.Helper()
 
-	if runtime.GOOS == windows {
-		s.kill(t)
-
-		return
-	}
-
-	check(t, s.command.Process.Signal(syscall.SIGTERM))
+	check(t, interrupt(s.command.Process))
 
 	s.ended = true
 
@@ -314,9 +336,9 @@ func settle(t *testing.T, running *server, data string) *owner {
 	wait(t, "a setup code", func() bool { return pattern.MatchString(running.notes.String()) })
 
 	code := pattern.FindStringSubmatch(running.notes.String())[2]
-	submit(t, owner.client, running.pages+"/setup", url.Values{"code": {code}, "password": {phrase}})
+	submit(t, owner.client, running.pages+"/setup", url.Values{"code": {code}, changing: {phrase}})
 
-	page := submit(t, owner.client, running.pages+"/inboxes", url.Values{"name": {"Shop"}}).body
+	page := submit(t, owner.client, running.pages+"/inboxes", url.Values{nameKey: {"Shop"}}).body
 
 	owner.path = regexp.MustCompile(`/in/[a-z0-9]+`).FindString(page)
 	if owner.path == "" {
@@ -358,7 +380,15 @@ func (l *ledger) add(uid, body string) int {
 func TestLosesNothingWhenItIsKilled(t *testing.T) {
 	t.Parallel()
 
-	const rounds, senders = 8, 12
+	const senders = 12
+
+	rounds := 8
+	if text := os.Getenv("HOOKHOLD_KILLS"); text != "" {
+		number, err := strconv.Atoi(text)
+		check(t, err)
+
+		rounds = number
+	}
 
 	coverage.Lock()
 	defer coverage.Unlock()
@@ -427,7 +457,7 @@ func TestStopsInOrder(t *testing.T) {
 		}
 	}
 
-	second := exec.CommandContext(t.Context(), build(t), serving, "--listen", "127.0.0.1:0", "--data", data)
+	second := exec.CommandContext(t.Context(), build(t), serving, portFlag, "127.0.0.1:0", dataFlag, data)
 	output, err := second.CombinedOutput()
 
 	if exitCode(t, err) != 1 {
@@ -483,11 +513,157 @@ func TestPrintsTheAddressOfItsPages(t *testing.T) {
 	defer coverage.Unlock()
 
 	port := freePort(t)
-	running := serve(t, t.TempDir(), "--listen", "127.0.0.1:"+port)
+	running := serve(t, t.TempDir(), portFlag, "127.0.0.1:"+port)
 	wait(t, "the address", func() bool {
 		return strings.Contains(running.notes.String(), "Choose a password at http://127.0.0.1:"+port+"/setup\n")
 	})
 	expect(t, "page", get(t, http.DefaultClient, "http://127.0.0.1:"+port+"/setup").body, "Setup code")
+	running.stop(t)
+}
+
+// The command and the token are taken from the page, so this also proves that what the page says works.
+func TestPassesWebhooksOnToAProgram(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	data := t.TempDir()
+	running := serve(t, data)
+	owner := settle(t, running, data)
+	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{nameKey: {"Laptop"}, "kind": {"connection"}})
+
+	page := submit(t, owner.client, running.pages+"/targets/1/token", nil).body
+	token := regexp.MustCompile(`id="token-text">([^<]+)<`).FindStringSubmatch(page)[1]
+	words := strings.Fields(regexp.MustCompile(`id="command-text">([^<]+)<`).FindStringSubmatch(page)[1])
+
+	got := make(chan string, 10)
+	receiver := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
+		body, err := io.ReadAll(request.Body)
+		check(t, err)
+
+		got <- request.RequestURI + " " + string(body)
+	}))
+	t.Cleanup(receiver.Close)
+
+	words[len(words)-1] = receiver.URL + "/hooks"
+	listening := exec.CommandContext(t.Context(), build(t), append(words[1:], "--append-path")...)
+	output, printed := &notes{}, &notes{}
+	listening.Env = append(os.Environ(), "HOOKHOLD_TOKEN="+token)
+	listening.Stdout, listening.Stderr = printed, output
+	prepare(listening)
+	check(t, listening.Start())
+
+	uid, err := running.send(t, owner, "/%1b%5b31m?token=geheim", "hello")
+	check(t, err)
+
+	wait(t, "a call", func() bool { return len(got) > 0 })
+
+	if call := <-got; call != "/hooks/%1b%5b31m?token=geheim hello" {
+		t.Errorf("the program got %q", call)
+	}
+
+	wait(t, "a line", func() bool { return strings.Contains(printed.String(), uid) })
+	expect(t, "note", output.String(), "waiting for webhooks from "+running.address)
+	expect(t, "line", printed.String(), "?... 200, ")
+
+	if text := printed.String(); strings.Contains(text, "geheim") || strings.Contains(text, "\x1b") {
+		t.Errorf("stdout = %q", text)
+	}
+
+	check(t, interrupt(listening.Process))
+
+	if code := exitCode(t, listening.Wait()); code != 130 {
+		t.Errorf("exit code = %d, want 130", code)
+	}
+
+	printsJSON(t, running, owner, words[1:], token)
+	running.stop(t)
+}
+
+func printsJSON(t *testing.T, running *server, owner *owner, words []string, token string) {
+	t.Helper()
+
+	file := filepath.Join(t.TempDir(), "token")
+	check(t, os.WriteFile(file, []byte(token+"\n"), 0o600))
+
+	listening := exec.CommandContext(t.Context(), build(t), append(words, "--json", "--token-file", file)...)
+	printed := &notes{}
+	listening.Stdout = printed
+
+	prepare(listening)
+	check(t, listening.Start())
+
+	uid, err := running.send(t, owner, "/x", "again")
+	check(t, err)
+	wait(t, "a line", func() bool { return strings.HasSuffix(printed.String(), "}\n") })
+
+	var event map[string]any
+
+	check(t, json.Unmarshal([]byte(printed.String()), &event))
+	delete(event, "time")
+	delete(event, "duration_ms")
+
+	want := map[string]any{"id": uid, "method": http.MethodPost, "path": "/x", "status": 200.0, "error": "", "attempt": 1.0}
+	if !maps.Equal(event, want) {
+		t.Errorf("event = %v, want %v", event, want)
+	}
+
+	check(t, interrupt(listening.Process))
+	exitCode(t, listening.Wait())
+}
+
+func TestTendsTheData(t *testing.T) {
+	t.Parallel()
+
+	coverage.Lock()
+	defer coverage.Unlock()
+
+	data := t.TempDir()
+	running := serve(t, data)
+	owner := settle(t, running, data)
+
+	uid, err := running.send(t, owner, "", "hello")
+	check(t, err)
+
+	tool := func(input string, arguments ...string) (int, string) {
+		t.Helper()
+
+		command := exec.CommandContext(t.Context(), build(t), arguments...)
+		command.Stdin = strings.NewReader(input)
+
+		text, err := command.CombinedOutput()
+
+		return exitCode(t, err), string(text)
+	}
+
+	expectTool := func(want int, text, input string, arguments ...string) {
+		t.Helper()
+
+		code, printed := tool(input, arguments...)
+		if code != want || !strings.Contains(printed, text) || text == "" && printed != "" {
+			t.Errorf("%s: %d %q, want %d %q", arguments[0], code, printed, want, text)
+		}
+	}
+
+	expectTool(0, "", "", "health", portFlag, strings.TrimPrefix(running.address, "http://"))
+	expectTool(1, "at least 15 characters", "short\n", changing, dataFlag, data)
+	expectTool(0, "", "another long phrase\n", changing, dataFlag, data)
+
+	restored := t.TempDir()
+	copied := filepath.Join(restored, "hookhold.db")
+	expectTool(0, "", "", "backup", copied, dataFlag, data)
+	expectTool(1, "exists already", "", "backup", copied, dataFlag, data)
+
+	if got := get(t, owner.client, running.pages+"/requests/"+uid); strings.Contains(got.body, "hello") {
+		t.Error("a session survived the new password")
+	}
+
+	running.stop(t)
+
+	running = serve(t, restored)
+	submit(t, owner.client, running.pages+"/login", url.Values{changing: {"another long phrase"}})
+	expect(t, "request", get(t, owner.client, running.pages+"/requests/"+uid).body, "hello")
 	running.stop(t)
 }
 
@@ -600,7 +776,7 @@ var built = sync.OnceValues(func() (string, error) {
 	}
 
 	binary := filepath.Join(directory, "hookhold")
-	if runtime.GOOS == windows {
+	if runtime.GOOS == "windows" {
 		binary += ".exe"
 	}
 

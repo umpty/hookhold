@@ -22,7 +22,7 @@
             {{- range .Data.Targets}}
             <tr>
               <td class="long"><a href="/targets/{{.ID}}">{{plain .Name}}</a></td>
-              <td class="code">{{plain (host .URL)}}</td>
+              {{if .URL}}<td class="code">{{plain (host .URL)}}</td>{{else}}<td>Connection</td>{{end}}
               <td class="short">{{template "target" .}}</td>
               <td class="short number" data-label="Waiting">{{.Waiting}}</td>
               <td class="short number" data-label="Failed">{{.Failed}}</td>
@@ -73,7 +73,7 @@
               {{- end}}
             </select>
           </div>
-          <div class="field">
+          <div class="field for-signature">
             <label for="secrets">Signing secrets</label>
             <textarea id="secrets" name="secrets" rows="2" autocomplete="off" autocapitalize="off" spellcheck="false" class="code" aria-describedby="secrets-rule
               {{- if eq .Data.Field "secrets"}} secrets-error" aria-invalid="true{{end}}"></textarea>
@@ -82,7 +82,7 @@
             <p class="error" id="secrets-error" role="alert">{{.Data.Error}}</p>
             {{- end}}
           </div>
-          <div class="field">
+          <div class="field for-standard">
             <label for="endpoint">Endpoint ID</label>
             <input id="endpoint" name="endpoint" maxlength="200" autocomplete="off" spellcheck="false" value="{{.Data.Inbox.Scheme.Endpoint}}" aria-describedby="endpoint-rule">
             <small id="endpoint-rule">Only for Standard Webhooks with a public key</small>

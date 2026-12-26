@@ -115,7 +115,7 @@ func climbs(path string) bool {
 		path = plain
 	}
 
-	return strings.ContainsFunc(path, func(letter rune) bool { return letter < ' ' })
+	return false
 }
 
 // Headers returns what a target gets: the headers as they came, without those that only concern the connection

@@ -267,6 +267,11 @@ textarea {
   color: var(--color-text);
 }
 
+select {
+  height: var(--size-control);
+  padding-block: 0;
+}
+
 textarea {
   resize: vertical;
 }
@@ -281,6 +286,12 @@ input[type="checkbox"] {
   height: 18px;
   margin: 0;
   accent-color: var(--color-accent);
+}
+
+form:has([value="connection"]:checked) .for-address,
+form:has(#provider [value=""]:checked) .for-signature,
+form:has(#provider):not(:has([value="standard"]:checked)) .for-standard {
+  display: none;
 }
 
 .check {
@@ -384,8 +395,8 @@ select.short {
 }
 
 .attempts {
-  margin: 0;
-  padding-inline-start: 1.5em;
+  padding: 0;
+  list-style: none;
 }
 
 .attempts pre {
@@ -401,6 +412,10 @@ select.short {
   font-family: var(--font-code);
   font-size: var(--text-small);
   overflow-wrap: anywhere;
+}
+
+h1.code {
+  font-size: var(--text-title);
 }
 
 .method {
@@ -424,6 +439,7 @@ select.short {
 
 .facts {
   display: grid;
+  align-items: baseline;
   grid-template-columns: max-content minmax(0, 1fr);
   gap: var(--space-1) var(--space-6);
 }
@@ -536,6 +552,10 @@ select.short {
   .filter {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   }
+
+  .filter .search {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (max-width: 48rem) {
@@ -597,6 +617,7 @@ select.short {
 
   td.pick {
     order: -2;
+    width: var(--size-target);
   }
 
   td.pick + td + td.long {
@@ -617,9 +638,12 @@ select.short {
     text-align: start;
   }
 
+  select {
+    height: 48px;
+  }
+
   .button,
   input:not([type="checkbox"]),
-  select,
   .bar nav a,
   .panel a {
     min-height: 48px;
