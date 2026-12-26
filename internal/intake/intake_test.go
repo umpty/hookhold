@@ -148,12 +148,13 @@ func start(t *testing.T, scheme signature.Scheme, limits *intake.Limits) *fixtur
 	return &fixture{memory: memory, address: inner.Addr().String(), stop: stop}
 }
 
-func usual() *intake.Limits { return &intake.Limits{Body: 1000, Rate: 1000, Share: room(100, 1<<20)} }
+func usual() *intake.Limits { return &intake.Limits{Body: 1000, Rate: 1000, Share: room(1 << 20)} }
 
-// room gives one inbox a half.
-func room(places int, memory int64) share.Limits {
+// room gives a visitor a half and an inbox three quarters. Nothing goes because of the time, unless a test wants it.
+func room(memory int64) share.Limits {
 	return share.Limits{
-		Places: places, Each: places / 2, Memory: memory, EachMemory: memory / 2, Time: patience, Start: patience, Speed: 1 << 10, Grace: patience,
+		Small: 1 << 10, Least: 2 << 10, Memory: memory, Each: memory / 4 * 3, Visitor: memory / 2,
+		Time: patience, Wait: patience, Start: patience, Speed: 1 << 10, Pause: patience,
 	}
 }
 
@@ -371,7 +372,7 @@ func (f *fixture) sendAll(t *testing.T, data []byte) []byte {
 func TestLimitsTheRate(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
+	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1000, Rate: 1, Share: room(1 << 20)})
 	got := map[int]int{}
 
 	for range 15 {
@@ -391,7 +392,9 @@ func TestLimitsTheRate(t *testing.T) {
 func TestLimitsTheMemory(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(100, 2<<20)})
+	limits := &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(2 << 20)}
+	limits.Share.Wait = 200 * time.Millisecond
+	fixture := start(t, signature.Scheme{}, limits)
 	fixture.hold, fixture.entered = make(chan struct{}), make(chan struct{}, 9)
 
 	body := strings.Repeat("x", 700<<10)
@@ -405,7 +408,7 @@ func TestLimitsTheMemory(t *testing.T) {
 	<-fixture.entered
 
 	// The answer comes while the body is still being sent.
-	if status, _, _ := fixture.raw(t, "POST /in/key HTTP/1.1\r\nHost: x\r\nContent-Length: 716800\r\n\r\n"+body[:400<<10]); status != http.StatusServiceUnavailable {
+	if status, _, _ := fixture.raw(t, "POST /in/key HTTP/1.1\r\nHost: x\r\nContent-Length: 716800\r\n\r\n"+body[:40<<10]); status != http.StatusServiceUnavailable {
 		t.Errorf("the second got %d, want %d", status, http.StatusServiceUnavailable)
 	}
 
@@ -421,39 +424,46 @@ func TestLimitsTheMemory(t *testing.T) {
 }
 
 // unfinished sends all of a request but the last byte.
-func (f *fixture) unfinished(t *testing.T, path string, size int) net.Conn {
+func (f *fixture) unfinished(t *testing.T, path string, size int, headers ...string) net.Conn {
 	t.Helper()
 
 	conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", f.address))(t)
 	t.Cleanup(func() { assert.Close(t, conn) })
 
-	request := post(path, strings.Repeat("x", size))
-	assert.Must(io.WriteString(conn, request[:len(request)-1]))(t)
+	request := post(path, strings.Repeat("x", size), headers...)
+
+	// The server stops to read when there is no room, and then not all of it can be sent.
+	assert.OK(t, conn.SetWriteDeadline(time.Now().Add(100*time.Millisecond)))
+
+	if _, err := io.WriteString(conn, request[:len(request)-1]); err != nil {
+		t.Logf("not all was taken: %v", err)
+	}
 
 	return conn
 }
 
-func TestOneInboxDoesNotTakeTheRoomOfAnother(t *testing.T) {
+func TestStrangersDoNotTakeTheRoomOfOthers(t *testing.T) {
 	t.Parallel()
 
-	for _, test := range []struct {
-		name string
-		size int
-	}{{"memory", 200 << 10}, {"places", 10}} {
+	for _, test := range []struct{ name, path, from string }{
+		{"another inbox", "/in/second", "192.0.2.1"},
+		{"another visitor", "/in/key", "192.0.2.2"},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)})
+			fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(1 << 20)})
+
 			slow := make([]net.Conn, 0, 12)
 			for range 12 {
-				slow = append(slow, fixture.unfinished(t, "/in/key", test.size))
+				slow = append(slow, fixture.unfinished(t, "/in/key", 200<<10, "X-Forwarded-For: 192.0.2.1"))
 			}
 
 			time.Sleep(200 * time.Millisecond)
 
 			for range 5 {
-				status, _, _ := fixture.raw(t, post("/in/second", strings.Repeat("x", 100<<10)))
-				assert.Equal(t, "the other inbox", status, http.StatusOK)
+				status, _, _ := fixture.raw(t, post(test.path, strings.Repeat("x", 200<<10), "X-Forwarded-For: "+test.from))
+				assert.Equal(t, test.name, status, http.StatusOK)
 			}
 
 			for _, conn := range slow {
@@ -463,30 +473,15 @@ func TestOneInboxDoesNotTakeTheRoomOfAnother(t *testing.T) {
 	}
 }
 
-func TestSlowBodiesGoWhenOthersNeedTheRoom(t *testing.T) {
+func TestSmallBodiesNeedNoRoom(t *testing.T) {
 	t.Parallel()
 
-	limits := &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)}
-	limits.Share.Grace = 100 * time.Millisecond
+	limits := usual()
+	limits.Share.Memory = 1
 
 	fixture := start(t, signature.Scheme{}, limits)
-	slow := make([]net.Conn, 0, 6)
-	for range 6 {
-		slow = append(slow, fixture.unfinished(t, "/in/key", 10))
-	}
-
-	time.Sleep(300 * time.Millisecond)
-
-	for range 5 {
-		status, _, _ := fixture.raw(t, post("/in/key", "x"))
-		assert.Equal(t, "the same inbox", status, http.StatusOK)
-	}
-
-	for _, conn := range slow {
-		assert.Close(t, conn)
-	}
-
-	assert.Equal(t, "sent away for all of them", fixture.stop()[intake.TooMany], 1)
+	status, _, _ := fixture.raw(t, post("/in/key", strings.Repeat("x", 1000)))
+	assert.Equal(t, "status", status, http.StatusOK)
 }
 
 func TestABodyNeedsSomeSpeed(t *testing.T) {
@@ -511,7 +506,7 @@ func TestJunkDoesNotSpendTheRateOfTheSender(t *testing.T) {
 
 	const secret = "It's a Secret to Everybody"
 
-	fixture := start(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{secret}}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
+	fixture := start(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{secret}}, &intake.Limits{Body: 1000, Rate: 1, Share: room(1 << 20)})
 	mac := hmac.New(sha256.New, []byte(secret))
 	assert.Must(io.WriteString(mac, "x"))(t)
 

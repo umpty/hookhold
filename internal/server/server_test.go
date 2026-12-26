@@ -279,7 +279,7 @@ func TestStrangersDoNotPushOthersOut(t *testing.T) {
 	live := known.open(t, "GET /live", "Cookie: "+known.cookie, "")
 	assert.Must(live.Read(make([]byte, 1<<10)))(t)
 
-	webhook := known.open(t, "POST "+known.inbox, "Content-Length: 2", "a")
+	webhook := known.open(t, "POST "+known.inbox, "Content-Length: 20001", strings.Repeat("a", 20000))
 
 	for range 3 {
 		for range 20 {

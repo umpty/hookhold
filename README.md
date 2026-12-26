@@ -84,7 +84,29 @@ hooks.example.com {
 }
 ```
 
-That is a complete Caddyfile. For nginx, inside the `server` block:
+That is a complete Caddyfile. When strangers may know the address, this one stands more:
+
+```
+{
+	servers {
+		timeouts {
+			read_body 10s
+		}
+	}
+}
+
+hooks.example.com {
+	reverse_proxy 127.0.0.1:8080 {
+		transport http {
+			keepalive_idle_conns_per_host 1000
+		}
+	}
+}
+```
+
+Caddy keeps 32 connections to hookhold open and makes a new one for everything beyond that. In a test with bursts of 1300 requests a second it ran out of local ports after some seconds and answered 502. With `keepalive_idle_conns_per_host` it did not. In another one, 1200 requests a second that never finished took 2 GB of memory from Caddy until it was killed, and `read_body` stopped that. It is also the time that a large webhook has to arrive, so give a slow sender more.
+
+For nginx, inside the `server` block:
 
 ```nginx
 location / {
@@ -145,10 +167,10 @@ A sender gets its 200 after the request is flushed to the disk. A test kills the
 - The head is kept as the bytes that came in, with the order and case of the headers. Behind a proxy that is what the proxy sent. Of a chunked body the content is kept, without the borders of the chunks and without trailers.
 - Too large is 413, too many per second is 429, no room is 503, a wrong signature is 401. Each inbox counts what it refused, with the reason.
 - Requests are deleted after 30 days, also those that never reached their target. Those are counted too, and named in the log. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts.
-- What strangers can take is limited for each inbox, so that whoever knows one address does not stop the others. [The table of shares](docs/architecture.md#shares) has every limit.
+- What strangers can take is limited for each inbox, and for each visitor there, so that whoever knows an address stops neither the others nor the real sender. [The table of shares](docs/architecture.md#shares) has every limit.
 - Requests with a bad signature may take only a small part of the storage: for each inbox 1000 of them, or 64 MB, or a twentieth of all there is. They have a rate of their own. Beyond that they are still answered with 401, and only counted. The list of inboxes shows how many were not kept.
 - An inbox that checks no signature may take a half of the storage, and all of those together three quarters. The rest is for webhooks with a valid signature.
-- A body has 10 seconds to arrive, and one second more for each 32 KB that came, up to a minute. When there is no room for a new one, the slowest goes.
+- A body has 10 seconds to arrive, and one second more for each 32 KB that came, up to a minute. One of up to 16 KB needs no room of its own. Larger ones wait for up to 30 seconds when there is none, and one that stands still or is much too slow goes when others wait.
 - You can delete requests: one, the ticked ones, or all that a filter finds.
 - Everything but webhooks has to arrive within 10 seconds, and visitors who are not signed in have fewer places, apart from yours.
 

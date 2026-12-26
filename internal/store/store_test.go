@@ -1063,15 +1063,28 @@ func TestStrangersGetAPartOfTheStorage(t *testing.T) {
 	assert.True(t, fmt.Sprintf("signed ones get the rest: %d", signed), signed >= 8 && signed <= 10)
 }
 
-// The server was killed before it noted that its clock was wrong.
+// The server was killed before it noted that its clock was wrong, or before it noted any time at all.
 func TestPlansAgainWhatIsImpossiblyFarAway(t *testing.T) {
 	t.Parallel()
+
+	t.Run("later", func(t *testing.T) {
+		t.Parallel()
+		plansAgain(t, func(fixture *fixture) { assert.Must(fixture.KeepTime(t.Context()))(t) })
+	})
+	t.Run("in the first minute", func(t *testing.T) {
+		t.Parallel()
+		plansAgain(t, func(*fixture) {})
+	})
+}
+
+func plansAgain(t *testing.T, before func(*fixture)) {
+	t.Helper()
 
 	fixture := open(t)
 	target := fixture.target(t)
 	fixture.add(t, "late")
 	fixture.add(t, "in time")
-	assert.Must(fixture.KeepTime(t.Context()))(t)
+	before(fixture)
 
 	due := fixture.due(t, &target)
 	fixture.finish(t, due[1], store.Waiting, 12*time.Hour)
@@ -1314,6 +1327,10 @@ func TestLeavesNoCopyOfABackupBehind(t *testing.T) {
 	assert.OK(t, os.WriteFile(left, []byte("x"), 0o600))
 	fixture.reopen(t)
 	assert.Equal(t, "after a start", copies(), []string{own})
+
+	assert.OK(t, os.WriteFile(left, []byte("x"), 0o600))
+	clean(t, fixture, day)
+	assert.Equal(t, "while it runs", copies(), []string{own})
 
 	// A reader that takes nothing does not keep the program from ending.
 	ctx, cancel := context.WithCancel(t.Context())

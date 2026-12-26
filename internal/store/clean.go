@@ -132,6 +132,11 @@ func deleteRequests(ctx context.Context, transaction *sql.Tx, ids []int64) error
 }
 
 func (s *Store) tidy(ctx context.Context) (bool, error) {
+	// At the start a backup may still have been under way that was killed since.
+	if err := s.removeLeftovers(ctx); err != nil {
+		return false, err
+	}
+
 	for _, query := range []string{
 		"DELETE FROM targets WHERE inbox_id IN (SELECT id FROM inboxes WHERE deleted = 1)",
 		"DELETE FROM inboxes WHERE deleted = 1",
