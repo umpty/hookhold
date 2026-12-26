@@ -254,26 +254,33 @@ func (r *Room) crowded(key int64, more use) (int64, bool) {
 	return key, false
 }
 
+// slowest finds who has to go. Of two that sent as little, it is the one that has been on its way for longer.
 func (r *Room) slowest(key int64) *Body {
-	var (
-		slowest *Body
-		least   float64
-	)
+	var slowest *Body
 
 	now := time.Now()
 
 	for body := range r.bodies {
-		age := now.Sub(body.started)
-		if body.key != key || body.whole || age <= r.limits.Grace {
+		if body.key != key || body.whole || now.Sub(body.started) <= r.limits.Grace {
 			continue
 		}
 
-		if speed := float64(body.arrived) / age.Seconds(); slowest == nil || speed < least {
-			slowest, least = body, speed
+		if slowest == nil || body.slower(slowest, now) {
+			slowest = body
 		}
 	}
 
 	return slowest
+}
+
+func (b *Body) slower(other *Body, now time.Time) bool {
+	own, others := b.speed(now), other.speed(now)
+
+	return own < others || own == others && b.started.Before(other.started)
+}
+
+func (b *Body) speed(now time.Time) float64 {
+	return float64(b.arrived) / max(now.Sub(b.started).Seconds(), 1e-9)
 }
 
 func (r *Room) remove(body *Body) {
