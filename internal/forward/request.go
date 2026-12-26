@@ -58,6 +58,10 @@ func build(ctx context.Context, target *store.Target, delivery *store.Delivery) 
 	request.URL, request.Host, request.Header = address, address.Host, header
 	request.ContentLength = int64(len(delivery.Body))
 
+	// With this the transport would send the webhook a second time by itself when a connection breaks,
+	// if it carries an Idempotency-Key. Nobody would know of it.
+	request.GetBody = nil
+
 	return request, nil
 }
 
@@ -75,7 +79,7 @@ func addressOf(target *store.Target, came string) (*url.URL, error) {
 		return nil, errAddress
 	}
 
-	path, query, _ := strings.Cut(came, "?")
+	path, query, asked := strings.Cut(came, "?")
 
 	if target.PassPath && path != "" {
 		if climbs(path) {
@@ -92,7 +96,12 @@ func addressOf(target *store.Target, came string) (*url.URL, error) {
 		address.RawPath = base + path
 	}
 
-	address.RawQuery = strings.Trim(address.RawQuery+"&"+query, "&")
+	switch {
+	case address.RawQuery == "":
+		address.RawQuery, address.ForceQuery = query, asked
+	case query != "":
+		address.RawQuery += "&" + query
+	}
 
 	return address, nil
 }

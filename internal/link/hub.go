@@ -144,8 +144,7 @@ func (h *Hub) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	token, _ := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
-	target, err := h.store.TargetByToken(request.Context(), token)
+	target, err := h.store.TargetByToken(request.Context(), tokenOf(request))
 
 	switch {
 	case errors.Is(err, store.ErrNotFound):
@@ -155,6 +154,15 @@ func (h *Hub) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	default:
 		do(writer, request, &target)
 	}
+}
+
+func tokenOf(request *http.Request) string {
+	token, found := strings.CutPrefix(request.Header.Get("Authorization"), "Bearer ")
+	if !found {
+		return ""
+	}
+
+	return token
 }
 
 func (h *Hub) trouble(writer http.ResponseWriter, request *http.Request, err error) {
@@ -181,13 +189,13 @@ func (h *Hub) next(writer http.ResponseWriter, request *http.Request, target *st
 	h.note(target.ID)
 	defer h.note(target.ID)
 
-	delivery, err := h.wait(ctx, target.ID)
+	delivery, err := h.wait(ctx, tokenOf(request))
 
 	switch {
 	case ctx.Err() != nil && delivery == nil:
 		writer.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, store.ErrNotFound):
-		http.Error(writer, "the target was deleted", http.StatusUnauthorized)
+		http.Error(writer, "the token is not known any more", http.StatusUnauthorized)
 	case err != nil:
 		h.trouble(writer, request, err)
 	default:
@@ -209,12 +217,13 @@ func (h *Hub) note(target int64) {
 	}
 }
 
-// wait returns the next webhook of a target, already leased, or an error when the context ends first.
-func (h *Hub) wait(ctx context.Context, id int64) (*store.Delivery, error) {
+// wait returns the next webhook for a token, already leased, or an error when the context ends first.
+// The token is looked up every time, because it can be replaced while somebody waits.
+func (h *Hub) wait(ctx context.Context, token string) (*store.Delivery, error) {
 	for {
 		queued := h.store.Queued.Next()
 
-		target, err := h.store.Target(ctx, id)
+		target, err := h.store.TargetByToken(ctx, token)
 		if err != nil {
 			return nil, err //nolint:wrapcheck // the storage says what it was doing
 		}

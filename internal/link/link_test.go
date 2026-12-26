@@ -425,6 +425,54 @@ func TestStopEndsTheWait(t *testing.T) {
 	assert.Equal(t, "status", status, http.StatusNoContent)
 }
 
+func TestAReplacedTokenGetsNothing(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	answers := make(chan string, 1)
+
+	go func() {
+		status, text := fixture.ask(t, link.NextPath, fixture.token, "")
+		answers <- strconv.Itoa(status) + text
+	}()
+
+	wait(t, "the connection", func() bool { return fixture.hub.Connected(fixture.target.ID) })
+	time.Sleep(100 * time.Millisecond)
+
+	second := assert.Must(fixture.NewToken(t.Context(), fixture.target.ID))(t)
+	fixture.add(t, "", "secret payload")
+
+	answer := <-answers
+	assert.Contains(t, answer, "401")
+	assert.Lacks(t, answer, "payload")
+
+	status, text := fixture.ask(t, link.NextPath, second, "")
+	assert.Equal(t, "status", status, http.StatusOK)
+	assert.Contains(t, text, "secret payload")
+}
+
+func TestGivesOutFourAtOnce(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	for range 6 {
+		fixture.add(t, "", "x")
+	}
+
+	for range 4 {
+		status, _ := fixture.ask(t, link.NextPath, fixture.token, "")
+		assert.Equal(t, "status", status, http.StatusOK)
+	}
+
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		fixture.stop()
+	}()
+
+	status, _ := fixture.ask(t, link.NextPath, fixture.token, "")
+	assert.Equal(t, "the fifth waits", status, http.StatusNoContent)
+}
+
 func TestClientGivesUpOnlyWithAReason(t *testing.T) {
 	t.Parallel()
 

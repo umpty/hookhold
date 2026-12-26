@@ -41,33 +41,61 @@ type Forwarder struct {
 	log     *slog.Logger
 	now     func() time.Time
 	memory  *semaphore.Weighted
-	clients map[bool]*http.Client
+	clients map[bool]*Client
 }
 
 // New makes a forwarder.
 func New(storage *store.Store, log *slog.Logger, now func() time.Time) *Forwarder {
 	return &Forwarder{
 		store: storage, log: log, now: now, memory: semaphore.NewWeighted(bodyMemory),
-		clients: map[bool]*http.Client{false: Client(guard.Dialer(guard.Public)), true: Client(guard.Dialer(guard.Internal))},
+		clients: map[bool]*Client{false: NewClient(guard.Dialer(guard.Public)), true: NewClient(guard.Dialer(guard.Internal))},
 	}
 }
 
-// Client makes an HTTP client that reports what a target says, redirects included, and does nothing beyond that.
-func Client(dialer *net.Dialer) *http.Client {
+// Client calls targets. It reports what a target says, redirects included, and does nothing beyond that.
+type Client struct {
+	// lasting keeps connections for the next webhook.
+	lasting *http.Client
+	// fresh makes a connection for every call. The transport sends a request without a body again by itself
+	// when a connection that it used before breaks, and there is no other way to stop that.
+	fresh *http.Client
+}
+
+// NewClient makes a client that connects with the dialer.
+func NewClient(dialer *net.Dialer) *Client {
+	fresh := transport(dialer)
+	fresh.DisableKeepAlives = true
+
+	return &Client{lasting: plain(transport(dialer)), fresh: plain(fresh)}
+}
+
+func (c *Client) do(request *http.Request) (*http.Response, error) {
+	if request.Body == nil || request.Body == http.NoBody {
+		return c.fresh.Do(request) //nolint:wrapcheck // Reason looks into it
+	}
+
+	return c.lasting.Do(request) //nolint:wrapcheck // Reason looks into it
+}
+
+func plain(transport *http.Transport) *http.Client {
 	return &http.Client{
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		Transport: &http.Transport{
-			// A proxy from the environment would connect in our place, and nobody would check where to.
-			Proxy:                  nil,
-			DialContext:            dialer.DialContext,
-			ForceAttemptHTTP2:      true,
-			DisableCompression:     true,
-			MaxIdleConnsPerHost:    idlePerHost,
-			IdleConnTimeout:        idleTime,
-			TLSHandshakeTimeout:    handshakeTime,
-			ExpectContinueTimeout:  continuingTime,
-			MaxResponseHeaderBytes: answerHeader,
-		},
+		Transport:     transport,
+	}
+}
+
+func transport(dialer *net.Dialer) *http.Transport {
+	return &http.Transport{
+		// A proxy from the environment would connect in our place, and nobody would check where to.
+		Proxy:                  nil,
+		DialContext:            dialer.DialContext,
+		ForceAttemptHTTP2:      true,
+		DisableCompression:     true,
+		MaxIdleConnsPerHost:    idlePerHost,
+		IdleConnTimeout:        idleTime,
+		TLSHandshakeTimeout:    handshakeTime,
+		ExpectContinueTimeout:  continuingTime,
+		MaxResponseHeaderBytes: answerHeader,
 	}
 }
 
@@ -277,7 +305,7 @@ func (f *Forwarder) note(ctx context.Context, target *store.Target, delivery *st
 }
 
 // Send calls a target once and returns what happened, and how long the target wants to be left alone.
-func Send(ctx context.Context, client *http.Client, target *store.Target, delivery *store.Delivery) (*store.Attempt, time.Duration) {
+func Send(ctx context.Context, client *Client, target *store.Target, delivery *store.Delivery) (*store.Attempt, time.Duration) {
 	started := time.Now()
 	attempt := &store.Attempt{StartedAt: started}
 
@@ -291,7 +319,7 @@ func Send(ctx context.Context, client *http.Client, target *store.Target, delive
 		return attempt, 0
 	}
 
-	response, err := client.Do(request)
+	response, err := client.do(request)
 	attempt.Duration = time.Since(started)
 
 	if err != nil {
