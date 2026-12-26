@@ -72,7 +72,7 @@ A process that dies between the answer of a target and the note of it sends that
 
 ### The connection of `hookhold listen`
 
-The client asks `POST /link/next` with its token and waits up to 25 seconds. The answer is 204, or a line of JSON with the method, path, headers and number of the attempt, followed by the body. The client calls the local program and reports with `POST /link/result/<attempt>`. A client that does not report within two minutes has lost the attempt, and it is planned again.
+The client asks `POST /link/next` with its token and waits up to 25 seconds. The answer is 204, or a line of JSON with the method, path, headers and number of the attempt, followed by the body. The client calls the local program and reports with `POST /link/result`. A client that does not report within four minutes has lost the attempt, and it is planned again. `POST /link/skip` leaves out what waits.
 
 ## Order and duplicates
 

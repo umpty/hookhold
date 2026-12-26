@@ -24,7 +24,8 @@ const (
 	exitSignal  = 128
 )
 
-const exitCodes = "Exit codes: 0 success, 1 failure, 2 wrong usage, 128 plus the number of a signal"
+const exitCodes = `Exit codes: 0 success, 1 failure, 2 wrong usage, 128 plus the number of a signal.
+A server that is told to stop finishes what is under way and ends with 0.`
 
 var errCommand = errors.New("unknown command")
 

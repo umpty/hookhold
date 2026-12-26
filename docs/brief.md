@@ -64,15 +64,15 @@ The installer, Homebrew or the container image, from the table in [updates.md](h
 
 ## Budgets
 
-Measured by `scripts/budgets` on a Linux worker of GitHub, with the data on its disk.
+Measured by `make extra` on a Linux worker of GitHub, with the data on its disk. Every pull request that changes the program measures them again.
 
 | Budget | Target | Measured by |
 |---|---|---|
-| Answer to a webhook of 2 KB, 50 senders at once, 99th percentile | under 100 ms | `scripts/budgets` |
-| Webhooks of 2 KB stored per second, 50 senders at once | at least 500 | `scripts/budgets` |
-| Resident memory with 100,000 stored requests, under that load | under 150 MB | `scripts/budgets` |
-| First page of the list with 100,000 stored requests, 99th percentile | under 100 ms | `scripts/budgets` |
-| Start with 100,000 stored requests until ready | under 500 ms | `scripts/budgets` |
+| Answer to a webhook of 2 KB, 50 senders at once, 99th percentile | under 100 ms | `make extra` |
+| Webhooks of 2 KB stored per second, 50 senders at once | at least 500 | `make extra` |
+| Resident memory with 100,000 stored requests, under that load | under 150 MB | `make extra` |
+| First page of the list with 100,000 stored requests, 99th percentile | under 100 ms | `make extra` |
+| Start with 100,000 stored requests until ready | under 500 ms | `make extra` |
 
 ## Entry points
 
@@ -81,6 +81,7 @@ In [architecture.md](architecture.md#threats).
 ## Deviations
 
 - **No OpenAPI document and no public interface for programs.** The only machine interface is the connection between `hookhold listen` and the server, both ours, described in `docs/architecture.md`.
+- **No manual page.** The help of each command is complete.
 - **No metrics endpoint.** One small server for one owner. The page shows what waits, what failed and what was refused.
 - **Plain JavaScript in one file and HTML from the server**, no second stack. The script only keeps a page fresh and copies an address, and every page works without it.
 - **No rollback without a schema change.** The copy that is made before a migration is the way back, because one process owns the file and two versions never run side by side.
