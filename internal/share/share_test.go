@@ -303,6 +303,42 @@ func TestWhoIsTooSlowForItsSizeGoes(t *testing.T) {
 	large.ends(t, share.ErrBusy)
 }
 
+func TestEveryLargeBodyCounts(t *testing.T) {
+	t.Parallel()
+
+	room := share.New(limits())
+	for range 10 {
+		send(t, room, 1, "a", 12).holds(t)
+	}
+
+	last := send(t, room, 1, "a", 12)
+	last.waits(t)
+}
+
+func TestWaitingIsNotHeldAgainstTheSender(t *testing.T) {
+	t.Parallel()
+
+	short := limits()
+	short.Start = 10 * time.Second
+
+	room := share.New(short)
+	first := send(t, room, 1, "a", 190)
+	first.holds(t)
+
+	second := send(t, room, 1, "a", 190)
+
+	time.Sleep(time.Second)
+
+	released := time.Now()
+
+	close(first.sent)
+	second.holds(t)
+	second.sent <- "."
+
+	time.Sleep(20 * time.Millisecond)
+	assert.True(t, "it has all of its time", second.deadline().Sub(released) > 9500*time.Millisecond)
+}
+
 func TestWaitsNotForEver(t *testing.T) {
 	t.Parallel()
 
