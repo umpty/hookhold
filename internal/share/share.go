@@ -279,8 +279,9 @@ func (b *Body) slower(other *Body, now time.Time) bool {
 	return own < others || own == others && b.started.Before(other.started)
 }
 
+// speed is for a body that has been on its way for some time.
 func (b *Body) speed(now time.Time) float64 {
-	return float64(b.arrived) / max(now.Sub(b.started).Seconds(), 1e-9)
+	return float64(b.arrived) / now.Sub(b.started).Seconds()
 }
 
 func (r *Room) remove(body *Body) {
