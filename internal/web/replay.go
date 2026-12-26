@@ -12,7 +12,6 @@ import (
 const (
 	replayPath = "/replay"
 	deletePath = "/delete"
-	yes        = "yes"
 )
 
 // choiceOf reads which requests a form or an address means: the ticked ones, or all that the filter finds.

@@ -85,7 +85,7 @@ func TestAnswersArguments(t *testing.T) {
 			environment: []string{"HOOKHOLD_TOKEN=x"}, code: 2, stderr: "over plain HTTP",
 		},
 		{name: "no token file", arguments: []string{waiting, program, "--server", "https://x.example", "--token-file", "/nothing"}, code: 1, stderr: "token:"},
-		{name: "password of nobody", arguments: []string{changing}, code: 2, stderr: "needs a password"},
+		{name: "password without data", arguments: []string{changing, dataFlag, t.TempDir()}, code: 1, stderr: "there is no data in this directory"},
 		{name: "backup of nothing", arguments: []string{"backup", "x", dataFlag, t.TempDir()}, code: 1, stderr: "there is no data in this directory"},
 		{name: "backup to nowhere", arguments: []string{"backup"}, code: 2, stderr: "usage: hookhold backup <file>"},
 		{name: "health of nothing", arguments: []string{"health", portFlag, "127.0.0.1:1"}, code: 1, stderr: "refused"},
@@ -648,12 +648,25 @@ func TestTendsTheData(t *testing.T) {
 
 	expectTool(0, "", "", "health", portFlag, strings.TrimPrefix(running.address, "http://"))
 	expectTool(1, "at least 15 characters", "short\n", changing, dataFlag, data)
-	expectTool(0, "", "another long phrase\n", changing, dataFlag, data)
+	expectTool(2, "needs a password", "", changing, dataFlag, data)
+	expectTool(0, "new password for "+data+", every browser is signed out", "another long phrase\n", changing, dataFlag, data)
 
 	restored := t.TempDir()
 	copied := filepath.Join(restored, "hookhold.db")
 	expectTool(0, "", "", "backup", copied, dataFlag, data)
 	expectTool(1, "exists already", "", "backup", copied, dataFlag, data)
+
+	stream := exec.CommandContext(t.Context(), build(t), "backup", "-", dataFlag, data)
+	whole, err := stream.Output()
+	check(t, err)
+
+	if want, err := os.ReadFile(copied); err != nil || !bytes.Equal(whole, want) { //nolint:gosec // the test made it
+		t.Errorf("the backup on the standard output is another one: %d bytes, %v", len(whole), err)
+	}
+
+	if left, err := filepath.Glob(filepath.Join(data, "backup-*")); err != nil || len(left) > 0 {
+		t.Errorf("left behind: %v %v", left, err)
+	}
 
 	if got := get(t, owner.client, running.pages+"/requests/"+uid); strings.Contains(got.body, "hello") {
 		t.Error("a session survived the new password")
@@ -665,6 +678,30 @@ func TestTendsTheData(t *testing.T) {
 	submit(t, owner.client, running.pages+"/login", url.Values{changing: {"another long phrase"}})
 	expect(t, "request", get(t, owner.client, running.pages+"/requests/"+uid).body, "hello")
 	running.stop(t)
+}
+
+// Without a directory the command would make a new database in the usual place, and the password of the server would stay.
+func TestRefusesAPasswordForAServerThatIsNotThere(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	command := exec.CommandContext(t.Context(), build(t), changing)
+	command.Env = append(os.Environ(), "HOME="+home, "XDG_DATA_HOME="+home, "LOCALAPPDATA="+home, "HOOKHOLD_DATA=")
+	command.Stdin = strings.NewReader("another long phrase\n")
+
+	var stderr strings.Builder
+
+	command.Stderr = &stderr
+
+	if code := exitCode(t, run(command)); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	expect(t, "stderr", stderr.String(), home)
+
+	if made, err := os.ReadDir(home); err != nil || len(made) > 0 {
+		t.Errorf("the command made %v %v", made, err)
+	}
 }
 
 func freePort(t *testing.T) string {

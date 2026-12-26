@@ -84,14 +84,35 @@ hooks.example.com {
 }
 ```
 
-That is a complete Caddyfile. The pages are behind the password at the same address. With `--admin-listen` they get a port of their own, and the public one serves nothing but webhooks.
+That is a complete Caddyfile. For nginx, inside the `server` block:
+
+```nginx
+location / {
+	proxy_pass http://127.0.0.1:8080;
+	proxy_http_version 1.1;
+	proxy_set_header Connection "";
+	proxy_set_header Host $host;
+	proxy_set_header X-Forwarded-For $remote_addr;
+	client_max_body_size 25m;
+}
+```
+
+The line with `X-Forwarded-For` matters: hookhold counts wrong passwords for each visitor, and takes the last address there when the connection comes from this machine or a private network. Without the line a visitor could write any address there. nginx refuses bodies over 1 MB unless `client_max_body_size` says otherwise.
+
+The pages are behind the password at the same address. With `--admin-listen` they get a port of their own, and the public one serves nothing but webhooks.
 
 ### Forward to an application
 
-Add a target to the inbox. It gets the method, the headers, the query and the body as they came.
+Add a target to the inbox. It gets the same method, query and body, and the same headers with the same values. Some things about the headers are different:
+
+- Names are written in the usual way, such as `X-Github-Event`, and in another order. Values of the same name keep theirs.
+- What only concerns the way to hookhold is left out: `Host`, `Connection`, `Accept-Encoding`, `Via`, `Forwarded`, `X-Forwarded-*`, `X-Real-IP` and the like. The stored request has them.
+- `Hookhold-Id` and `Hookhold-Attempt` are added, and `Hookhold-Replay: true` for a replay.
+
+What to know:
 
 - A status from 200 to 299 is a success. Anything else is tried again, 13 times over about two days, and then listed as failed until you replay it. A longer `Retry-After` is respected up to 12 hours.
-- Every request arrives **at least once**. When the server dies between the answer of a target and the note of it, the request is sent again. `Hookhold-Id` is the same each time, so the target can tell. `Hookhold-Attempt` counts, and `Hookhold-Replay: true` marks a replay.
+- Every request arrives **at least once**. When the server dies between the answer of a target and the note of it, the request is sent again. `Hookhold-Id` is the same each time, so the target can tell.
 - Up to four requests are on their way at once, and one that fails does not hold the others. With `Keep order` a target gets one at a time in the order of arrival, and one that fails holds the ones behind it.
 - A sender that repeats an event is stored again and marked as a repeat, when the signature of the inbox is checked. `Skip repeats` leaves those out for a target that got the first one or still will.
 - Addresses in internal networks are refused unless the target allows them. The check looks at the address of the connection, so a name that changes makes no difference. Redirects are never followed. Link local addresses and the ones where clouds give out credentials are always refused.
@@ -111,9 +132,11 @@ hookhold: waiting for webhooks from https://hooks.example.com
 
 What came in while it was not connected waits, and is passed on first. `--skip-waiting` leaves it out. A failed one is tried again like any other.
 
+A new token ends the previous one at once. A token goes on working when the password changes, so make a new one when it may be known to somebody.
+
 ### Signatures
 
-An inbox can check the signatures of Stripe, GitHub, Shopify, Slack and [Standard Webhooks](https://www.standardwebhooks.com), which Svix and others use. A request with a wrong signature is stored, answered with 401 and not forwarded. After you correct the secret, its page shows what the check says now, and you can replay it. Several secrets work at once while you replace one.
+An inbox can check the signatures of Stripe, GitHub, Shopify, Slack and [Standard Webhooks](https://www.standardwebhooks.com), which Svix and others use. A request with a wrong signature is stored, answered with 401 and not forwarded. After you correct the secret, its page shows what the check says now. A replay leaves out requests with a bad signature unless you tick that you want them. Several secrets work at once while you replace one.
 
 ### What is kept, and what is refused
 
@@ -121,7 +144,10 @@ A sender gets its 200 after the request is flushed to the disk. A test kills the
 
 - The head is kept as the bytes that came in, with the order and case of the headers. Behind a proxy that is what the proxy sent. Of a chunked body the content is kept, without the borders of the chunks and without trailers.
 - Too large is 413, too many is 429, no room is 503, a wrong signature is 401. Each inbox counts what it refused, with the reason.
-- Requests are deleted after 30 days, also those that never reached their target. Those are counted too.
+- Requests are deleted after 30 days, also those that never reached their target. Those are counted too, and named in the log. The age is measured by the time that passes and not by the clock, so a clock that is set wrong deletes nothing. While the server is switched off, at most one day counts.
+- Requests with a bad signature may take only a small part of the storage: for each inbox 1000 of them, or 64 MB, or a twentieth of `--max-storage`. Beyond that they are still answered with 401, and only counted.
+- You can delete requests: one, the ticked ones, or all that a filter finds.
+- Everything but webhooks gets at most a quarter of the 2000 connections and has to arrive within 10 seconds, so that slow visitors cannot keep webhooks out.
 
 ## Configuration
 
@@ -152,9 +178,16 @@ hookhold backup /srv/backup/hookhold.db
 hookhold password
 ```
 
-To restore, stop the server, remove `hookhold.db`, `hookhold.db-wal` and `hookhold.db-shm` from the data directory, and put the backup there as `hookhold.db`. A backup holds everything, also the signing secrets.
+`hookhold password` ends every session. With another data directory than the usual one, both need `--data` or `HOOKHOLD_DATA`.
 
-In the container the command goes behind `docker compose exec hookhold /usr/local/bin/hookhold`.
+In the container the variable is set, and the file system is read only, so the backup goes through the standard output:
+
+```sh
+docker compose exec -T hookhold /usr/local/bin/hookhold backup - > hookhold.db
+docker compose exec hookhold /usr/local/bin/hookhold password
+```
+
+To restore, stop the server, remove `hookhold.db`, `hookhold.db-wal` and `hookhold.db-shm` from the data directory, and put the backup there as `hookhold.db`. A backup holds everything, also the signing secrets.
 
 `hookhold help <command>` describes every option and the exit codes. `hookhold completion <shell>` prints a completion script.
 

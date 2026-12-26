@@ -253,7 +253,7 @@ func TestEverythingNeedsASession(t *testing.T) {
 
 	contains(t, site.get(t, "/live"), http.StatusUnauthorized)
 
-	for _, path := range []string{inboxes, firstInbox, deletion, "/inboxes/1/refused", "/settings/password", "/logout", "/replay", firstTarget, "/targets/1/pause", targetDeletion, firstTargets} {
+	for _, path := range []string{inboxes, firstInbox, deletion, "/inboxes/1/refused", "/settings/password", "/logout", "/replay", "/delete", firstTarget, "/targets/1/pause", targetDeletion, firstTargets} {
 		if got := site.post(t, path, "name", "x"); got.status != http.StatusUnauthorized {
 			t.Errorf("POST %s: %d", path, got.status)
 		}
