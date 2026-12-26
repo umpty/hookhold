@@ -392,7 +392,7 @@ type storm struct {
 }
 
 // rage goes on until it is stopped, and then tells how many connections there were and how many got a 200.
-func (s storm) rage(t *testing.T, running *server, path string) (stop func() (opened, taken int)) {
+func (s storm) rage(t *testing.T, running *server, path string) (stop func() (opened, taken, perSecond int)) {
 	t.Helper()
 
 	var (
@@ -401,6 +401,8 @@ func (s storm) rage(t *testing.T, running *server, path string) (stop func() (op
 		opened int
 		taken  int
 	)
+
+	began := time.Now()
 
 	done := make(chan struct{})
 	one := func() {
@@ -425,8 +427,9 @@ func (s storm) rage(t *testing.T, running *server, path string) (stop func() (op
 		ticker := time.NewTicker(s.every)
 		defer ticker.Stop()
 
-		for {
-			for range s.count {
+		// A machine that is busy misses some ticks, and makes up for them.
+		for launched := 0; ; {
+			for due := s.count * int(1+time.Since(began)/s.every); launched < due; launched++ {
 				work.Go(one)
 			}
 
@@ -438,11 +441,13 @@ func (s storm) rage(t *testing.T, running *server, path string) (stop func() (op
 		}
 	})
 
-	return func() (int, int) {
+	return func() (int, int, int) {
+		perSecond := func(count int) int { return int(float64(count) / time.Since(began).Seconds()) }
+
 		close(done)
 		work.Wait()
 
-		return opened, taken
+		return opened, taken, perSecond(opened)
 	}
 }
 
@@ -514,8 +519,8 @@ func TestStalledConnectionsDoNotStopSignedWebhooks(t *testing.T) {
 				time.Sleep(50 * time.Millisecond)
 			}
 
-			opened, taken := stop()
-			t.Logf("%s, stalled ones: %d of %d got 200", test.name, taken, opened)
+			opened, taken, perSecond := stop()
+			t.Logf("%s, stalled ones: %d of %d got 200, %d a second", test.name, taken, opened, perSecond)
 			allTaken(t, test.name+", signed ones", statuses)
 			running.stop(t)
 		})
