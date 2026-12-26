@@ -20,11 +20,12 @@ CREATE TABLE requests (
   size INTEGER NOT NULL,
   signature TEXT NOT NULL,
   event TEXT NOT NULL DEFAULT '',
-  repeats INTEGER REFERENCES requests (id) ON DELETE SET NULL
+  repeats INTEGER REFERENCES requests (id) ON DELETE SET NULL,
+  tick INTEGER NOT NULL
 ) STRICT;
 
 CREATE INDEX requests_inbox ON requests (inbox_id, id);
-CREATE INDEX requests_received ON requests (received_at);
+CREATE INDEX requests_tick ON requests (tick);
 CREATE INDEX requests_event ON requests (inbox_id, event) WHERE event <> '' AND signature = 'valid';
 CREATE INDEX requests_repeats ON requests (repeats) WHERE repeats IS NOT NULL;
 CREATE INDEX requests_signature ON requests (inbox_id, id) WHERE signature NOT IN ('valid', 'unchecked');
@@ -103,3 +104,11 @@ CREATE TABLE sessions (
   created_at INTEGER NOT NULL,
   seen_at INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE clock (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  tick INTEGER NOT NULL,
+  wall INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO clock (id, tick, wall) VALUES (1, 0, 0);

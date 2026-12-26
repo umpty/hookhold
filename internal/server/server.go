@@ -358,8 +358,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 	return problem
 }
 
-// clean removes what is too old, in small steps, so that webhooks never wait long for the disk.
-// It does not begin at once, because the clock of a machine that just started can be wrong.
+// clean keeps the time and removes what is too old, in small steps, so that webhooks never wait long for the disk.
 func (s *Server) clean(ctx context.Context) {
 	ticker := time.NewTicker(s.settings.CleanEvery)
 	defer ticker.Stop()
@@ -371,14 +370,34 @@ func (s *Server) clean(ctx context.Context) {
 			return
 		}
 
-		for more := true; more && ctx.Err() == nil; {
-			var err error
-
-			more, err = s.store.Clean(ctx, s.now().Add(-s.settings.Keep))
-			if err != nil && ctx.Err() == nil {
-				s.log.Error("old webhooks are not deleted", "error", err)
-			}
+		drift, err := s.store.KeepTime(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("the time is not written down", "error", err)
 		}
+
+		if drift != 0 {
+			s.log.Warn("the clock of the machine was set", "by", drift.String())
+		}
+
+		s.cleanAll(ctx)
+	}
+}
+
+func (s *Server) cleanAll(ctx context.Context) {
+	var undelivered int64
+
+	for more := true; more && ctx.Err() == nil; {
+		cleaned, err := s.store.Clean(ctx, s.settings.Keep)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("old webhooks are not deleted", "error", err)
+		}
+
+		undelivered += cleaned.Undelivered
+		more = cleaned.More
+	}
+
+	if undelivered > 0 {
+		s.log.Warn("webhooks were deleted by age before they reached their target", "count", undelivered)
 	}
 }
 

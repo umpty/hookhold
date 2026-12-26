@@ -32,6 +32,10 @@ type Filter struct {
 	Show    Show
 	// Text has to be in the head or the body, byte for byte.
 	Text string
+	// TargetID limits what waits or failed to one target, zero means any.
+	TargetID int64
+	// Signed leaves out what has a bad signature.
+	Signed bool
 }
 
 // Request is a stored webhook without its content.
@@ -102,13 +106,19 @@ func (f Filter) conditions() (conditions []string, arguments []any) {
 	switch f.Show {
 	case ShowAll:
 	case ShowWaiting:
-		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'waiting')")
+		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'waiting' AND ? IN (0, target_id))")
+		arguments = append(arguments, f.TargetID)
 	case ShowFailed:
-		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'failed' AND current = 1)")
+		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'failed' AND current = 1 AND ? IN (0, target_id))")
+		arguments = append(arguments, f.TargetID)
 	case ShowUnsigned:
 		conditions = append(conditions, "r.signature NOT IN ('valid', 'unchecked')")
 	default:
 		conditions = append(conditions, "0")
+	}
+
+	if f.Signed {
+		conditions = append(conditions, "r.signature IN ('valid', 'unchecked')")
 	}
 
 	if f.Text != "" {

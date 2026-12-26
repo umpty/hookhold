@@ -32,6 +32,7 @@ var (
 	ErrOlder    = errors.New("the running hookhold has another version than this one")
 	ErrForeign  = errors.New("the file is not a database of hookhold")
 	ErrFull     = errors.New("the storage is full")
+	ErrUnsigned = errors.New("the inbox holds enough with a bad signature")
 	ErrClosed   = errors.New("the storage is closed")
 	ErrNotFound = errors.New("not found")
 	ErrExists   = errors.New("the file exists already")
@@ -48,6 +49,8 @@ type Options struct {
 	Beside bool
 	// Now gives the time. The default is the clock of the machine.
 	Now func() time.Time
+	// Passed gives the time since the store was opened, which nobody can set. The default is measured by the machine.
+	Passed func() time.Duration
 }
 
 // Store is an open database.
@@ -62,6 +65,7 @@ type Store struct {
 	stopped  sync.WaitGroup
 	once     sync.Once
 	space    space
+	ticker   ticker
 
 	// Queued is raised when a delivery may have become due.
 	Queued *Signal
@@ -73,6 +77,11 @@ type Store struct {
 func Open(ctx context.Context, options Options) (*Store, error) {
 	if options.Now == nil {
 		options.Now = time.Now
+	}
+
+	if options.Passed == nil {
+		started := time.Now()
+		options.Passed = func() time.Duration { return time.Since(started) }
 	}
 
 	if err := os.MkdirAll(options.Directory, directoryMode); err != nil {
@@ -88,6 +97,10 @@ func Open(ctx context.Context, options Options) (*Store, error) {
 	}
 
 	if err := store.open(ctx); err != nil {
+		return nil, errors.Join(err, store.closeFiles())
+	}
+
+	if err := store.startClock(ctx); err != nil {
 		return nil, errors.Join(err, store.closeFiles())
 	}
 

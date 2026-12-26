@@ -38,6 +38,7 @@ const (
 	Full       = "storage full"
 	Incomplete = "cut off"
 	Broken     = "not stored"
+	Unsigned   = "bad signature"
 )
 
 var errMemory = errors.New("too many bodies at once")
@@ -185,6 +186,9 @@ func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *
 	})
 
 	switch {
+	case errors.Is(err, store.ErrUnsigned):
+		i.count(refusal{inbox.ID, Unsigned}, 1)
+		i.confirm(writer, inbox, result, body)
 	case errors.Is(err, store.ErrFull):
 		i.refuse(writer, inbox, Full, http.StatusServiceUnavailable)
 	case err != nil:
@@ -209,7 +213,7 @@ func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result si
 	case signature.Missing:
 		answer(writer, http.StatusUnauthorized, "the signature is missing\n")
 	case signature.Expired:
-		answer(writer, http.StatusUnauthorized, "the signature is too old\n")
+		answer(writer, http.StatusUnauthorized, "the time of the signature is too far from now\n")
 	case signature.Wrong:
 		answer(writer, http.StatusUnauthorized, "the signature is wrong\n")
 	default:

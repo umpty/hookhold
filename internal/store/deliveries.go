@@ -214,7 +214,7 @@ func (s *Store) ReplayAll(ctx context.Context, filter Filter, newest, targetID i
 	var total int
 
 	for after := int64(0); ; {
-		ids, err := s.matching(ctx, filter, after, newest)
+		ids, err := s.matching(ctx, filter, after, newest, replayBatch)
 		if err != nil {
 			return total, err
 		}
@@ -241,10 +241,10 @@ func (s *Store) Count(ctx context.Context, filter Filter, newest int64) (int, er
 	return count, wrap("count", err)
 }
 
-func (s *Store) matching(ctx context.Context, filter Filter, after, newest int64) ([]int64, error) {
+func (s *Store) matching(ctx context.Context, filter Filter, after, newest int64, limit int) ([]int64, error) {
 	query, arguments := filter.query("SELECT r.id FROM requests r", "r.id > ?", "r.id <= ?")
 
-	rows, err := s.read.QueryContext(ctx, query+" ORDER BY r.id LIMIT ?", append(arguments, after, newest, replayBatch)...)
+	rows, err := s.read.QueryContext(ctx, query+" ORDER BY r.id LIMIT ?", append(arguments, after, newest, limit)...)
 	if err != nil {
 		return nil, wrap("replay", err)
 	}

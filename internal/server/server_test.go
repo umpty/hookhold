@@ -221,47 +221,33 @@ func TestIsNotReadyWhenFull(t *testing.T) {
 	assert.Contains(t, body, "the storage is full")
 }
 
-func TestDeletesWhatIsOld(t *testing.T) {
+func TestDeletesWhatIsOldAndSaysWhatNeverArrived(t *testing.T) {
 	t.Parallel()
 
 	directory := t.TempDir()
 	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
 	inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+	assert.Must(opened.CreateTarget(t.Context(), &store.Target{InboxID: inbox.ID, Name: "Laptop", Kind: store.Connection}))(t)
 
-	uids := make([]string, 0, 2)
-
-	for _, age := range []time.Duration{2 * time.Hour, 0} {
-		uids = append(uids, assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now().Add(-age)}))(t))
-	}
-
+	uid := assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now(), Signature: signature.Unchecked}))(t)
 	assert.OK(t, opened.Close())
 
-	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "keep=1h"))(t)
-	settings.CleanEvery = 10 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-
-	var work sync.WaitGroup
-
-	work.Go(func() { assert.OK(t, server.Run(ctx, settings, "v1", slog.New(slog.DiscardHandler), io.Discard)) })
-	t.Cleanup(cancel)
-
-	// The database of the server is only opened when the server made it ready.
-	time.Sleep(100 * time.Millisecond)
+	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory))(t)
+	settings.CleanEvery, settings.Keep = 10*time.Millisecond, 300*time.Millisecond
+	log, _ := runWith(t, settings)
+	log.addresses(t, 1)
 
 	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: directory, Beside: true}))(t)
+	defer assert.Close(t, beside)
 
-	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, err := beside.Request(t.Context(), uids[0]); errors.Is(err, store.ErrNotFound) {
-			break
-		}
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline) && !strings.Contains(log.String(), "before they reached"); {
+		time.Sleep(10 * time.Millisecond)
 	}
 
-	_, err := beside.Request(t.Context(), uids[0])
+	assert.Contains(t, log.String(), "webhooks were deleted by age before they reached their target")
+
+	_, err := beside.Request(t.Context(), uid)
 	assert.Is(t, "the old one", err, store.ErrNotFound)
-	assert.Must(beside.Request(t.Context(), uids[1]))(t)
-	assert.Close(t, beside)
-	cancel()
-	work.Wait()
 }
 
 func TestSaysWhatKeepsItFromStarting(t *testing.T) {
