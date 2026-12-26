@@ -157,25 +157,23 @@ func backupCommand() *cobra.Command {
 }
 
 // streamBackup makes the copy next to the data first, because the copy has to be complete before it is of use.
-func streamBackup(ctx context.Context, opened *store.Store, directory string) (err error) {
+func streamBackup(ctx context.Context, opened *store.Store, directory string) error {
 	if term.IsTerminal(int(os.Stdout.Fd())) {
 		return usageError{errTerminal}
 	}
 
 	path := filepath.Join(directory, "backup-"+strings.ToLower(rand.Text())+".db")
-	if err = opened.Backup(ctx, path); err != nil {
+	if err := opened.Backup(ctx, path); err != nil {
 		return err //nolint:wrapcheck // it says what it was doing
 	}
 
-	defer func() { err = errors.Join(err, os.Remove(path)) }()
-
 	file, err := os.Open(path) //nolint:gosec // the name was made here
-	if err != nil {
-		return fmt.Errorf("backup: %w", err)
+	if err == nil {
+		_, err = io.Copy(os.Stdout, file)
+		err = errors.Join(err, file.Close())
 	}
 
-	_, err = io.Copy(os.Stdout, file)
-	if err = errors.Join(err, file.Close()); err != nil {
+	if err = errors.Join(err, os.Remove(path)); err != nil {
 		return fmt.Errorf("backup: %w", err)
 	}
 
