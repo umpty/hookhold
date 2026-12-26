@@ -15,6 +15,11 @@
         {{- end}}
         <dt>Identifier</dt><dd class="code">{{$request.UID}}</dd>
       </dl>
+      <form class="actions" method="post" action="/delete">
+        <input type="hidden" name="uid" value="{{$request.UID}}">
+        <input type="hidden" name="from" value="request">
+        <button class="button" id="delete">Delete</button>
+      </form>
       {{- if or .Data.Deliveries .Data.Targets}}
       <section id="deliveries" data-live>
         <div class="head">

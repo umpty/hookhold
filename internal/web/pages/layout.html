@@ -35,7 +35,7 @@
   {{- if eq . "valid"}}<span class="good">Valid</span>
   {{- else if eq . "unchecked"}}<span class="muted">Not checked</span>
   {{- else if eq . "missing"}}<span class="bad">Missing</span>
-  {{- else if eq . "expired"}}<span class="bad">Too old</span>
+  {{- else if eq . "expired"}}<span class="bad">Wrong time</span>
   {{- else}}<span class="bad">Wrong</span>{{end}}
 {{- end}}
 {{- define "reason"}}{{if eq . "expired"}}deleted by age before delivery{{else}}{{.}}{{end}}{{end}}

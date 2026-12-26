@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -71,7 +72,12 @@ func (o *output) addresses(t *testing.T, count int) []string {
 func run(t *testing.T, changes ...string) (log *output, stop func()) {
 	t.Helper()
 
-	settings := assert.Must(parse(append(changes, "listen=127.0.0.1:0", "data="+t.TempDir())...))(t)
+	return runWith(t, assert.Must(parse(append(changes, "listen=127.0.0.1:0", "data="+t.TempDir())...))(t))
+}
+
+func runWith(t *testing.T, settings *server.Settings) (log *output, stop func()) {
+	t.Helper()
+
 	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
 	log = &output{}
 
@@ -132,6 +138,81 @@ func TestListensTwice(t *testing.T) {
 	assert.Equal(t, "pages on both", []int{public, pages}, []int{http.StatusNotFound, http.StatusOK})
 }
 
+// A stranger who sends almost nothing on many connections must not keep webhooks out.
+func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
+	t.Parallel()
+
+	for name, head := range map[string]string{
+		"slow form":     "POST /login HTTP/1.1\r\nHost: HOST\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\npassw",
+		"slow program":  "POST /link/next HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
+		"slow head":     "POST /login HTTP/1.1\r\nHost: HO",
+		"nothing":       "",
+		"slow health":   "GET /healthz HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
+		"unknown inbox": "POST /in/unknown HTTP/1.1\r\nHost: HOST\r\nContent-Length: 100\r\n\r\nx",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			const places = 12
+
+			directory := t.TempDir()
+			opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
+			inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+			assert.OK(t, opened.Close())
+
+			settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "min-free=1M"))(t)
+			settings.Connections = places
+			log, _ := runWith(t, settings)
+			address := log.addresses(t, 1)[0]
+			host := strings.TrimPrefix(address, "http://")
+
+			for range 2 * places {
+				conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", host))(t)
+				t.Cleanup(func() { assert.Close(t, conn) })
+				assert.Must(io.WriteString(conn, strings.ReplaceAll(head, "HOST", host)))(t)
+			}
+
+			client := &http.Client{Timeout: 8 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+
+			for range 5 {
+				request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodPost, address+"/in/"+inbox.Key, strings.NewReader("x")))(t)
+
+				response, err := client.Do(request)
+				assert.OK(t, err)
+				assert.OK(t, response.Body.Close())
+				assert.Equal(t, "status", response.StatusCode, http.StatusOK)
+			}
+		})
+	}
+}
+
+func TestPagesHaveToBeAskedForInTime(t *testing.T) {
+	t.Parallel()
+
+	log, _ := run(t, "min-free=1M")
+	host := strings.TrimPrefix(log.addresses(t, 1)[0], "http://")
+
+	for _, path := range []string{"/login", "/link/next", "/in/unknown"} {
+		conn := assert.Must((&net.Dialer{}).DialContext(t.Context(), "tcp", host))(t)
+		started := time.Now()
+		assert.Must(io.WriteString(conn, "POST "+path+" HTTP/1.1\r\nHost: "+host+"\r\nContent-Length: 100\r\n\r\nx"))(t)
+
+		if _, err := io.Copy(io.Discard, conn); err != nil {
+			t.Logf("%s: %v", path, err)
+		}
+
+		assert.True(t, path+" ends after about ten seconds", time.Since(started) < 40*time.Second)
+		assert.Close(t, conn)
+	}
+
+	request := assert.Must(http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+host+"/login", strings.NewReader(strings.Repeat("x", 65<<10))))(t)
+
+	response, err := http.DefaultClient.Do(request)
+	assert.OK(t, err)
+	assert.OK(t, response.Body.Close())
+	assert.Equal(t, "too large", response.StatusCode, http.StatusRequestEntityTooLarge)
+}
+
 func TestIsNotReadyWhenFull(t *testing.T) {
 	t.Parallel()
 
@@ -141,47 +222,33 @@ func TestIsNotReadyWhenFull(t *testing.T) {
 	assert.Contains(t, body, "the storage is full")
 }
 
-func TestDeletesWhatIsOld(t *testing.T) {
+func TestDeletesWhatIsOldAndSaysWhatNeverArrived(t *testing.T) {
 	t.Parallel()
 
 	directory := t.TempDir()
 	opened := assert.Must(store.Open(t.Context(), store.Options{Directory: directory}))(t)
 	inbox := assert.Must(opened.CreateInbox(t.Context(), "Shop", signature.Scheme{}))(t)
+	assert.Must(opened.CreateTarget(t.Context(), &store.Target{InboxID: inbox.ID, Name: "Laptop", Kind: store.Connection}))(t)
 
-	uids := make([]string, 0, 2)
-
-	for _, age := range []time.Duration{2 * time.Hour, 0} {
-		uids = append(uids, assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now().Add(-age)}))(t))
-	}
-
+	uid := assert.Must(opened.Add(&store.Arrival{InboxID: inbox.ID, ReceivedAt: time.Now(), Signature: signature.Unchecked}))(t)
 	assert.OK(t, opened.Close())
 
-	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory, "keep=1h"))(t)
-	settings.CleanEvery = 10 * time.Millisecond
-	ctx, cancel := context.WithCancel(context.WithoutCancel(t.Context()))
-
-	var work sync.WaitGroup
-
-	work.Go(func() { assert.OK(t, server.Run(ctx, settings, "v1", slog.New(slog.DiscardHandler), io.Discard)) })
-	t.Cleanup(cancel)
-
-	// The database of the server is only opened when the server made it ready.
-	time.Sleep(100 * time.Millisecond)
+	settings := assert.Must(parse("listen=127.0.0.1:0", "data="+directory))(t)
+	settings.CleanEvery, settings.Keep = 10*time.Millisecond, 300*time.Millisecond
+	log, _ := runWith(t, settings)
+	log.addresses(t, 1)
 
 	beside := assert.Must(store.Open(t.Context(), store.Options{Directory: directory, Beside: true}))(t)
+	defer assert.Close(t, beside)
 
-	for deadline := time.Now().Add(patience); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		if _, err := beside.Request(t.Context(), uids[0]); errors.Is(err, store.ErrNotFound) {
-			break
-		}
+	for deadline := time.Now().Add(patience); time.Now().Before(deadline) && !strings.Contains(log.String(), "before they reached"); {
+		time.Sleep(10 * time.Millisecond)
 	}
 
-	_, err := beside.Request(t.Context(), uids[0])
+	assert.Contains(t, log.String(), "webhooks were deleted by age before they reached their target")
+
+	_, err := beside.Request(t.Context(), uid)
 	assert.Is(t, "the old one", err, store.ErrNotFound)
-	assert.Must(beside.Request(t.Context(), uids[1]))(t)
-	assert.Close(t, beside)
-	cancel()
-	work.Wait()
 }
 
 func TestSaysWhatKeepsItFromStarting(t *testing.T) {

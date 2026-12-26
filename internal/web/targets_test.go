@@ -1,8 +1,9 @@
 package web_test
 
 import (
+	"html"
 	"net/http"
-	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ const (
 	firstTarget  = "/targets/1"
 	public       = "https://app.example.com/hooks?token=geheim"
 	ticked       = "yes"
+	chosen       = "uid"
 
 	targetDeletion = "/targets/1/delete"
 	noAddress      = "Needs an address"
@@ -126,8 +128,8 @@ func TestShowsDeliveries(t *testing.T) {
 	contains(t, site.get(t, "/inboxes"), http.StatusOK, `href="/?inbox=1&amp;show=failed">1</a>`)
 	contains(t, site.get(t, "/?show=failed"), http.StatusOK, "1 failed")
 
-	contains(t, site.post(t, "/replay", "target", "1", "uid", "unknown"), http.StatusNotFound)
-	leads(t, site.post(t, "/replay", "target", "1", "uid", uid, "from", "request"), path+"#deliveries")
+	contains(t, site.post(t, "/replay", "target", "1", chosen, "unknown"), http.StatusNotFound)
+	leads(t, site.post(t, "/replay", "target", "1", chosen, uid, "from", "request"), path+"#deliveries")
 	contains(t, site.get(t, path), http.StatusOK, "replay", "Failed", "Waiting")
 	contains(t, site.get(t, "/targets/1/skip"), http.StatusOK, "1 waiting request is not sent")
 	leads(t, site.post(t, "/targets/1/skip"), firstTarget)
@@ -136,41 +138,165 @@ func TestShowsDeliveries(t *testing.T) {
 	contains(t, site.get(t, path), http.StatusOK, "deleted", "Bad Gateway")
 }
 
-func TestReplaysFromTheList(t *testing.T) {
+func (s *site) agree(t *testing.T, to string, more ...string) answer {
+	t.Helper()
+
+	page := s.get(t, to)
+	contains(t, page, http.StatusOK, "newest")
+
+	path := regexp.MustCompile(`class="form" method="post" action="([^"]+)"`).FindStringSubmatch(page.body)[1]
+	fields := more
+
+	for _, found := range regexp.MustCompile(`<input type="hidden" name="([^"]+)" value="([^"]*)">`).FindAllStringSubmatch(page.body, -1) {
+		fields = append(fields, found[1], html.UnescapeString(found[2]))
+	}
+
+	return s.post(t, path, fields...)
+}
+
+func (s *site) states(t *testing.T, uid string) string {
+	t.Helper()
+
+	request := assert.Must(s.Request(t.Context(), uid))(t)
+
+	var states strings.Builder
+
+	deliveries := assert.Must(s.Deliveries(t.Context(), request.ID))(t)
+	for index := range deliveries {
+		states.WriteString(strconv.FormatInt(deliveries[index].TargetID, 10) + string(deliveries[index].State) + " ")
+	}
+
+	return states.String()
+}
+
+func TestReplaysTickedRequestsAtOnce(t *testing.T) {
 	t.Parallel()
 
 	site, inbox := withTarget(t)
-
-	uids := make([]string, 0, 4)
-	for number := range 4 {
-		uids = append(uids, site.add(t, inbox, "", "", "body "+strconv.Itoa(number)))
-	}
-
+	uids := []string{site.add(t, inbox, "", "", "0"), site.add(t, inbox, "", "", "1"), site.add(t, inbox, "", "", "2")}
 	site.finish(t, store.Failed, &store.Attempt{StartedAt: time.Now(), Status: 500, Error: "no"})
+
 	lacks(t, site.get(t, "/"), "Replay to")
 	contains(t, site.get(t, "/?inbox=1"), http.StatusOK, "Replay to", `name="uid"`)
+	leads(t, site.post(t, "/replay", "target", "1", chosen, uids[0], chosen, uids[2], "inbox", "1", "show", "failed"), "/?inbox=1&show=failed")
+	assert.Equal(t, "states", site.states(t, uids[0])+site.states(t, uids[1]), "1waiting 1failed 1failed ")
+}
 
-	leads(t, site.post(t, "/replay", "target", "1", "uid", uids[0], "uid", uids[2]), "/?inbox=1")
-	assert.Equal(t, "failed", len(assert.Must(site.List(t.Context(), store.Filter{Show: store.ShowFailed}, 0, 10))(t).Requests), 2)
+func TestReplaysEverythingThatWasCounted(t *testing.T) {
+	t.Parallel()
 
-	answer := site.post(t, "/replay", "target", "1", "all", ticked, "show", "failed", "q", "body")
-	leads(t, answer, "/replay?q=body&show=failed&target=1")
+	site, inbox := withTarget(t)
+	first := site.add(t, inbox, "", "", "body 0")
+	site.add(t, inbox, "", "", "other")
+	site.finish(t, store.Failed, &store.Attempt{StartedAt: time.Now(), Status: 500, Error: "no"})
 
-	page := site.get(t, answer.to)
-	contains(t, page, http.StatusOK, "2 requests are sent again", `name="newest" value="4"`)
+	to := "/replay?all=yes&inbox=1&q=body&show=failed&target=1"
+	leads(t, site.post(t, "/replay", "target", "1", "all", ticked, "show", "failed", "q", "body", "inbox", "1"), to)
+	contains(t, site.get(t, to), http.StatusOK, "1 request is sent again", `name="newest" value="2"`)
+
 	late := site.add(t, inbox, "", "", "body late")
 	site.finish(t, store.Failed, &store.Attempt{StartedAt: time.Now(), Status: 500, Error: "no"})
 
-	leads(t, site.do(t, site.request(t, http.MethodPost, "/replay", url.Values{"target": {"1"}, "newest": {"4"}, "show": {"failed"}, "q": {"body"}})), "/?inbox=1")
+	leads(t, site.post(t, "/replay", "newest", "2", "target", "1", "all", ticked, "show", "failed", "q", "body", "inbox", "1"), "/?inbox=1&q=body&show=failed")
+	assert.Equal(t, "the counted one", site.states(t, first), "1waiting 1failed ")
+	assert.Equal(t, "the later one", site.states(t, late), "1failed ")
+}
 
-	failed := assert.Must(site.List(t.Context(), store.Filter{Show: store.ShowFailed}, 0, 10))(t).Requests
-	for index := range failed {
-		if failed[index].UID == uids[1] {
-			t.Error("a request that was counted is not replayed")
-		}
+// The target that is offered first may have the webhook already.
+func TestReplaysOnlyWhatFailedAtTheChosenTarget(t *testing.T) {
+	t.Parallel()
+
+	site, inbox := withTarget(t)
+	leads(t, site.post(t, firstTargets, "name", "Zulu", "url", public), "/inboxes/1#targets")
+
+	uid := site.add(t, inbox, "", "", "x")
+	site.finish(t, store.Delivered, &store.Attempt{StartedAt: time.Now(), Status: 200})
+	second := assert.Must(site.Target(t.Context(), 2))(t)
+	due, _, err := site.Due(t.Context(), &second, 1)
+	assert.OK(t, err)
+	assert.OK(t, site.Finish(t.Context(), due[0].ID, &store.Attempt{Error: "no"}, store.Outcome{State: store.Failed}))
+
+	contains(t, site.get(t, "/?inbox=1&show=failed"), http.StatusOK, `<option value="2" selected>`)
+
+	for _, fields := range [][]string{{"all", ticked}, {chosen, uid}} {
+		asked := site.post(t, "/replay", append(fields, "target", "1", "show", "failed", "inbox", "1")...)
+		contains(t, site.get(t, asked.to), http.StatusOK, "0 requests are sent again", "1 request has another state there and is left out")
+		site.agree(t, asked.to)
+		assert.Equal(t, "states", site.states(t, uid), "2failed 1delivered ")
 	}
 
-	assert.True(t, "what came later is left alone", failed[0].UID == late)
+	leads(t, site.post(t, "/replay", chosen, uid, "target", "2", "show", "failed", "inbox", "1"), "/?inbox=1&show=failed")
+	assert.Equal(t, "states", site.states(t, uid), "2waiting 2failed 1delivered ")
+}
+
+func TestAsksBeforeItSendsABadSignature(t *testing.T) {
+	t.Parallel()
+
+	site, inbox := withTarget(t)
+	good := site.add(t, inbox, "", "", "x")
+	forged := assert.Must(site.Add(&store.Arrival{
+		InboxID: inbox.ID, ReceivedAt: time.Now(), Head: []byte("POST / HTTP/1.1\r\n\r\n"), Signature: signature.Wrong,
+	}))(t)
+	site.finish(t, store.Delivered, &store.Attempt{StartedAt: time.Now(), Status: 200})
+
+	for _, fields := range [][]string{{"all", ticked}, {chosen, good, chosen, forged}, {chosen, forged, "from", "request"}} {
+		asked := site.post(t, "/replay", append(fields, "target", "1", "inbox", "1")...)
+		assert.True(t, "it asks", strings.HasPrefix(asked.to, "/replay?"))
+		contains(t, site.get(t, asked.to), http.StatusOK, "1 request with a bad signature too")
+		site.agree(t, asked.to)
+		assert.Equal(t, "without a tick", site.states(t, forged), "")
+	}
+
+	site.agree(t, site.post(t, "/replay", "all", ticked, "target", "1").to, "unsigned", ticked)
+	assert.Equal(t, "with a tick", site.states(t, forged), "1waiting ")
+}
+
+func TestDeletesRequests(t *testing.T) {
+	t.Parallel()
+
+	site, inbox := withTarget(t)
+	first, second, third := site.add(t, inbox, "", "", "1"), site.add(t, inbox, "", "", "2"), site.add(t, inbox, "", "", "3")
+
+	contains(t, site.get(t, "/"), http.StatusOK, "Delete selected", "Delete all found")
+
+	asked := site.post(t, "/delete", chosen, first, "from", "request")
+	contains(t, site.get(t, asked.to), http.StatusOK, "1 request is deleted", "1 request still waits for a target")
+	assert.Must(site.Request(t.Context(), first))(t)
+	leads(t, site.agree(t, asked.to), "/?")
+
+	leads(t, site.agree(t, site.post(t, "/delete", "all", ticked, "q", "2", "inbox", "1").to), "/?inbox=1&q=2")
+
+	for _, uid := range []string{first, second} {
+		contains(t, site.get(t, "/requests/"+uid), http.StatusNotFound)
+	}
+
+	contains(t, site.get(t, "/requests/"+third), http.StatusOK)
+	contains(t, site.get(t, "/delete"), http.StatusOK, "0 requests are deleted")
+	lacks(t, site.get(t, "/delete"), "danger")
+	leads(t, site.post(t, "/delete", "newest", "99"), "/?")
+	contains(t, site.get(t, "/requests/"+third), http.StatusOK)
+}
+
+func TestHidesThePasswordOfATarget(t *testing.T) {
+	t.Parallel()
+
+	site, _ := withTarget(t)
+	stored := func() string { return assert.Must(site.Target(t.Context(), 1))(t).URL }
+
+	leads(t, site.post(t, firstTarget, "name", "App", "url", "https://me:geheim@app.example.com/x"), "/targets/1?saved")
+
+	page := site.get(t, firstTarget)
+	contains(t, page, http.StatusOK, `value="https://me:%2A%2A%2A%2A%2A%2A%2A%2A@app.example.com/x"`)
+	lacks(t, page, "geheim")
+
+	leads(t, site.post(t, firstTarget, "name", "App", "url", "https://me:%2A%2A%2A%2A%2A%2A%2A%2A@app.example.com/y"), "/targets/1?saved")
+	assert.Equal(t, "address", stored(), "https://me:geheim@app.example.com/y")
+
+	refused := site.post(t, firstTarget, "name", "App", "url", "https://me:%2A%2A%2A%2A%2A%2A%2A%2A@evil.example/y")
+	contains(t, refused, http.StatusUnprocessableEntity, "The password has to be typed again")
+	lacks(t, refused, "geheim")
+	lacks(t, site.post(t, firstTarget, "name", "", "url", "https://me:geheim@app.example.com"), "geheim")
+	assert.Equal(t, "address", stored(), "https://me:geheim@app.example.com/y")
 }
 
 func TestManagesConnections(t *testing.T) {

@@ -66,7 +66,7 @@ type Client struct {
 	Note func(string)
 
 	link  *http.Client
-	local *http.Client
+	local *forward.Client
 }
 
 // Run works until the context ends or the server refuses the token.
@@ -81,7 +81,7 @@ func (c *Client) Run(ctx context.Context) error {
 			IdleConnTimeout:     idleTime,
 		},
 	}
-	c.local = forward.Client(&net.Dialer{Timeout: dialTime})
+	c.local = forward.NewClient(&net.Dialer{Timeout: dialTime})
 
 	events := make(chan *Event)
 

@@ -25,6 +25,7 @@ const Prefix = "/in/"
 const (
 	bodyTime    = 60 * time.Second
 	flushTime   = 5 * time.Second
+	restTime    = time.Second
 	burstOf     = 10
 	firstBuffer = 64 << 10
 	growth      = 2
@@ -38,6 +39,7 @@ const (
 	Full       = "storage full"
 	Incomplete = "cut off"
 	Broken     = "not stored"
+	Unsigned   = "too many bad signatures"
 )
 
 var errMemory = errors.New("too many bodies at once")
@@ -137,6 +139,7 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 
 	inbox, err := i.store.InboxByKey(request.Context(), key)
 	if errors.Is(err, store.ErrNotFound) {
+		hurry(writer)
 		answer(writer, http.StatusNotFound, "no inbox at this address")
 
 		return
@@ -185,6 +188,9 @@ func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *
 	})
 
 	switch {
+	case errors.Is(err, store.ErrUnsigned):
+		i.count(refusal{inbox.ID, Unsigned}, 1)
+		i.confirm(writer, inbox, result, body)
 	case errors.Is(err, store.ErrFull):
 		i.refuse(writer, inbox, Full, http.StatusServiceUnavailable)
 	case err != nil:
@@ -209,7 +215,7 @@ func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result si
 	case signature.Missing:
 		answer(writer, http.StatusUnauthorized, "the signature is missing\n")
 	case signature.Expired:
-		answer(writer, http.StatusUnauthorized, "the signature is too old\n")
+		answer(writer, http.StatusUnauthorized, "the time of the signature is too far from now\n")
 	case signature.Wrong:
 		answer(writer, http.StatusUnauthorized, "the signature is wrong\n")
 	default:
@@ -219,12 +225,20 @@ func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result si
 
 func (i *Intake) refuse(writer http.ResponseWriter, inbox *store.Inbox, reason string, status int) {
 	i.count(refusal{inbox.ID, reason}, 1)
+	hurry(writer)
 
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		writer.Header().Set("Retry-After", retryAfter)
 	}
 
 	answer(writer, status, reason+"\n")
+}
+
+// hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
+func hurry(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(restTime)); err != nil {
+		writer.Header().Set("Connection", "close")
+	}
 }
 
 func answer(writer http.ResponseWriter, status int, text string) {

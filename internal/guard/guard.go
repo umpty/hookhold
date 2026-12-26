@@ -55,6 +55,10 @@ func Dialer(reach Reach) *net.Dialer {
 
 // Check tells whether an address may be connected to.
 func Check(address netip.Addr, reach Reach) error {
+	return examine(address, reach, net.InterfaceAddrs)
+}
+
+func examine(address netip.Addr, reach Reach, own func() ([]net.Addr, error)) error {
 	address = address.WithZone("").Unmap()
 
 	if within(address, never()) {
@@ -63,7 +67,7 @@ func Check(address netip.Addr, reach Reach) error {
 
 	// These addresses carry another one, and a gateway or the system would connect to that.
 	if inner, found := carried(address); found {
-		if err := Check(inner, reach); err != nil {
+		if err := examine(inner, reach, own); err != nil {
 			return err
 		}
 	}
@@ -72,7 +76,7 @@ func Check(address netip.Addr, reach Reach) error {
 		return nil
 	}
 
-	if within(address, internal()) || isOwn(address) {
+	if within(address, internal()) || isOwn(address, own) {
 		return ErrInternal
 	}
 
@@ -96,13 +100,14 @@ func carried(address netip.Addr) (netip.Addr, bool) {
 	}
 }
 
-func isOwn(address netip.Addr) bool {
-	own, err := net.InterfaceAddrs()
+// isOwn finds the addresses of this machine. Behind one that the internet knows there are services too that only listen here.
+func isOwn(address netip.Addr, own func() ([]net.Addr, error)) bool {
+	addresses, err := own()
 	if err != nil {
 		return true
 	}
 
-	for _, one := range own {
+	for _, one := range addresses {
 		if prefix, err := netip.ParsePrefix(one.String()); err == nil && prefix.Addr().WithZone("").Unmap() == address {
 			return true
 		}

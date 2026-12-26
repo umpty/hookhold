@@ -1,0 +1,95 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"sync"
+	"time"
+)
+
+const (
+	// longestBreak is how much of the time between two runs counts for the age of a webhook. The clock of the machine
+	// may have been wrong before or after, and then a webhook would be deleted that is minutes old.
+	longestBreak = 24 * time.Hour
+	// jump is a difference between two clocks that no correction in small steps explains.
+	jump = time.Minute
+)
+
+// ticker measures the age of webhooks by the time that passes, and not by the clock on the wall, which can be set.
+type ticker struct {
+	mutex sync.Mutex
+	// base is the age of the data when it was opened, and wall the time on the wall at the latest look.
+	base time.Duration
+	wall time.Time
+	seen time.Duration
+}
+
+// tick returns how long the data is in use.
+func (s *Store) tick() time.Duration {
+	s.ticker.mutex.Lock()
+	defer s.ticker.mutex.Unlock()
+
+	return s.ticker.base + s.options.Passed()
+}
+
+// startClock goes on where the previous run stopped.
+func (s *Store) startClock(ctx context.Context) error {
+	var base, wall int64
+
+	if err := s.write.QueryRowContext(ctx, "SELECT tick, wall FROM clock").Scan(&base, &wall); err != nil {
+		return wrap("clock", err)
+	}
+
+	now := s.options.Now()
+	s.ticker.base = time.Duration(base) * time.Millisecond
+	s.ticker.wall = now
+
+	if wall == 0 {
+		return nil
+	}
+
+	since := now.Sub(fromStamp(wall))
+	s.ticker.base += min(max(since, 0), longestBreak)
+
+	return s.planAgain(ctx, min(since, 0))
+}
+
+// KeepTime writes down how much time passed and notices when the clock on the wall was set.
+// It returns by how much.
+func (s *Store) KeepTime(ctx context.Context) (time.Duration, error) {
+	s.ticker.mutex.Lock()
+
+	now, passed := s.options.Now(), s.options.Passed()
+	drift := now.Round(0).Sub(s.ticker.wall.Round(0)) - (passed - s.ticker.seen)
+	s.ticker.wall, s.ticker.seen = now, passed
+	tick := s.ticker.base + passed
+
+	s.ticker.mutex.Unlock()
+
+	if drift.Abs() < jump {
+		drift = 0
+	}
+
+	if err := s.planAgain(ctx, min(drift, 0)); err != nil {
+		return drift, err
+	}
+
+	_, err := s.write.ExecContext(ctx, "UPDATE clock SET tick = ?, wall = ?", tick.Milliseconds(), stamp(now))
+
+	return drift, wrap("clock", err)
+}
+
+// planAgain moves the next attempts back together with a clock that was set back. They would be late by as much.
+func (s *Store) planAgain(ctx context.Context, back time.Duration) error {
+	if back > -jump {
+		return nil
+	}
+
+	defer s.Queued.Raise()
+
+	return s.transaction(ctx, func(transaction *sql.Tx) error {
+		_, err := transaction.ExecContext(ctx, "UPDATE deliveries SET next_at = max(next_at + ?, 0) WHERE state = 'waiting'", back.Milliseconds())
+
+		return wrap("plan again", err)
+	})
+}

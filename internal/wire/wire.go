@@ -8,10 +8,18 @@ package wire
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"slices"
 	"sync"
+	"time"
+)
+
+const (
+	// grace is how long a connection may take to ask for something before its place can be given away.
+	grace = time.Second
+	look  = 50 * time.Millisecond
 )
 
 type contextKey int
@@ -25,32 +33,106 @@ const (
 type Listener struct {
 	net.Listener
 
-	slots  chan struct{}
+	limit int
+
+	mutex sync.Mutex
+	// open holds the connections. The time is when one stopped to work on a request, or zero while it does.
+	open   map[*connection]time.Time
+	left   chan struct{}
 	closed chan struct{}
 	once   sync.Once
 }
 
-// Listen wraps a listener. Connections beyond the limit wait until another one ends.
+// Listen wraps a listener. Beyond the limit a new connection takes the place of the one that has been without a request
+// for the longest time. Otherwise somebody could hold every place by saying nothing.
 func Listen(inner net.Listener, limit int) *Listener {
-	return &Listener{Listener: inner, slots: make(chan struct{}, limit), closed: make(chan struct{})}
+	return &Listener{
+		Listener: inner, limit: limit, open: map[*connection]time.Time{}, left: make(chan struct{}, 1), closed: make(chan struct{}),
+	}
 }
 
-// Accept waits for a free place and then for a connection.
+// Accept waits for a connection and makes room for it.
 func (l *Listener) Accept() (net.Conn, error) {
-	select {
-	case l.slots <- struct{}{}:
-	case <-l.closed:
-		return nil, net.ErrClosed
-	}
-
 	inner, err := l.Listener.Accept()
 	if err != nil {
-		<-l.slots
-
 		return nil, err //nolint:wrapcheck // the HTTP server compares it and looks for Temporary
 	}
 
-	return &connection{Conn: inner, release: sync.OnceFunc(func() { <-l.slots })}, nil
+	conn := &connection{Conn: inner, listener: l}
+
+	for !l.enter(conn) {
+		select {
+		case <-l.left:
+		case <-time.After(look):
+		case <-l.closed:
+			return nil, errors.Join(net.ErrClosed, inner.Close())
+		}
+	}
+
+	return conn, nil
+}
+
+func (l *Listener) enter(conn *connection) bool {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	if len(l.open) >= l.limit {
+		idle := l.longestIdle()
+		if idle == nil {
+			return false
+		}
+
+		delete(l.open, idle)
+
+		if err := idle.Conn.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+			return false
+		}
+	}
+
+	l.open[conn] = time.Now()
+
+	return true
+}
+
+func (l *Listener) longestIdle() *connection {
+	var longest *connection
+
+	since := time.Now().Add(-grace)
+
+	for conn, at := range l.open {
+		if !at.IsZero() && at.Before(since) {
+			longest, since = conn, at
+		}
+	}
+
+	return longest
+}
+
+// mark notes when a connection became idle, or that it works when the time is zero.
+func (l *Listener) mark(conn *connection, idle time.Time) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	if _, found := l.open[conn]; found {
+		l.open[conn] = idle
+	}
+
+	l.wake()
+}
+
+func (l *Listener) leave(conn *connection) {
+	l.mutex.Lock()
+	defer l.mutex.Unlock()
+
+	delete(l.open, conn)
+	l.wake()
+}
+
+func (l *Listener) wake() {
+	select {
+	case l.left <- struct{}{}:
+	default:
+	}
 }
 
 // Close stops accepting.
@@ -63,7 +145,7 @@ func (l *Listener) Close() error {
 type connection struct {
 	net.Conn
 
-	release func()
+	listener *Listener
 
 	mutex sync.Mutex
 	kept  []byte
@@ -83,7 +165,7 @@ func (c *connection) Read(into []byte) (int, error) {
 }
 
 func (c *connection) Close() error {
-	defer c.release()
+	defer c.listener.leave(c)
 
 	return c.Conn.Close() //nolint:wrapcheck // passed through unchanged
 }
@@ -155,10 +237,20 @@ func Context(ctx context.Context, conn net.Conn) context.Context {
 	return context.WithValue(ctx, connectionKey, conn)
 }
 
+// State notes when a connection waits for its next request. It is meant for the field ConnState of an http.Server.
+// The end of a handler would be too early, because the answer is not sent then.
+func State(conn net.Conn, state http.ConnState) {
+	if kept, ok := conn.(*connection); ok && state == http.StateIdle {
+		kept.listener.mark(kept, time.Now())
+	}
+}
+
 // Keep makes the head of each request available to the handler. It has to see every request of a connection.
 func Keep(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if conn, ok := request.Context().Value(connectionKey).(*connection); ok {
+			conn.listener.mark(conn, time.Time{})
+
 			if request.ContentLength < 0 {
 				writer.Header().Set("Connection", "close")
 			}

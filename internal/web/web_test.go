@@ -1,6 +1,7 @@
 package web_test
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -78,8 +80,8 @@ func signedIn(t *testing.T) *site {
 	t.Helper()
 
 	site := open(t)
-	if answer := site.post(t, "/setup", "code", code, passwordName, phrase); answer.status != http.StatusSeeOther {
-		t.Fatalf("setup: %d %s", answer.status, answer.body)
+	if got := site.post(t, "/setup", "code", code, passwordName, phrase); got.status != http.StatusSeeOther {
+		t.Fatalf("setup: %d %s", got.status, got.body)
 	}
 
 	return site
@@ -253,7 +255,7 @@ func TestEverythingNeedsASession(t *testing.T) {
 
 	contains(t, site.get(t, "/live"), http.StatusUnauthorized)
 
-	for _, path := range []string{inboxes, firstInbox, deletion, "/inboxes/1/refused", "/settings/password", "/logout", "/replay", firstTarget, "/targets/1/pause", targetDeletion, firstTargets} {
+	for _, path := range []string{inboxes, firstInbox, deletion, "/inboxes/1/refused", "/settings/password", "/logout", "/replay", "/delete", firstTarget, "/targets/1/pause", targetDeletion, firstTargets} {
 		if got := site.post(t, path, "name", "x"); got.status != http.StatusUnauthorized {
 			t.Errorf("POST %s: %d", path, got.status)
 		}
@@ -573,6 +575,14 @@ func TestServesAssets(t *testing.T) {
 	}
 
 	contains(t, site.get(t, "/static/app.js"), http.StatusNotFound)
+}
+
+func TestShowsTheMarkOfTheProject(t *testing.T) {
+	t.Parallel()
+
+	mark := assert.Must(os.ReadFile("../../.github/logo.svg"))(t)
+	shown := assert.Must(os.ReadFile("static/logo.svg"))(t)
+	assert.True(t, "it is the same file", bytes.Equal(mark, shown))
 }
 
 func TestSecuresTheCookieOverHTTPS(t *testing.T) {

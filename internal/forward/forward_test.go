@@ -1,10 +1,12 @@
 package forward_test
 
 import (
+	"bufio"
 	"context"
 	"database/sql"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -247,7 +249,7 @@ func TestSaysThatItIsAReplay(t *testing.T) {
 	target := fixture.target(t, app.URL)
 	uid := fixture.add(t, "", "x")
 	fixture.attempts(t, uid, 1)
-	assert.Must(fixture.Replay(t.Context(), []string{uid}, target.ID))(t)
+	assert.Must(fixture.Replay(t.Context(), &store.Filter{UIDs: []string{uid}}, 99, target.ID))(t)
 	wait(t, "the replay", func() bool { return len(app.got()) == 2 })
 
 	assert.Equal(t, "first", app.got()[0].header.Get("Hookhold-Replay"), "")
@@ -488,6 +490,129 @@ func TestStopCutsWhatTakesTooLong(t *testing.T) {
 	state := fixture.attempts(t, uid, 0)
 	assert.Equal(t, "state", state.State, store.Waiting)
 	assert.Equal(t, "attempts", len(state.Attempts), 0)
+}
+
+// flaky answers the first request on a connection and hangs up on the next one after it was read.
+func flaky(t *testing.T) (address string, requests func() []string) {
+	t.Helper()
+
+	listener := assert.Must((&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0"))(t)
+
+	var (
+		mutex sync.Mutex
+		lines []string
+		work  sync.WaitGroup
+	)
+
+	serve := func(conn net.Conn) {
+		defer assert.Close(t, conn)
+
+		reader := bufio.NewReader(conn)
+
+		for number := 0; ; number++ {
+			request, err := http.ReadRequest(reader)
+			if err != nil {
+				return
+			}
+
+			body, err := io.ReadAll(request.Body)
+			if err != nil {
+				return
+			}
+
+			mutex.Lock()
+			lines = append(lines, request.Method+" "+string(body))
+			mutex.Unlock()
+
+			if number > 0 {
+				return
+			}
+
+			if _, err := io.WriteString(conn, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"); err != nil {
+				return
+			}
+		}
+	}
+
+	work.Go(func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+
+			work.Go(func() { serve(conn) })
+		}
+	})
+	t.Cleanup(func() { assert.Close(t, listener) })
+
+	return "http://" + listener.Addr().String(), func() []string {
+		mutex.Lock()
+		defer mutex.Unlock()
+
+		return slices.Clone(lines)
+	}
+}
+
+// The transport of Go sends some requests again by itself, and the page would show one attempt for two calls.
+func TestSendsOncePerAttempt(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct{ name, method, body, header string }{
+		{"key and body", http.MethodPost, "x", "Idempotency-Key: 1"},
+		{"other key and body", http.MethodPost, "x", "X-Idempotency-Key: 1"},
+		{"key without body", http.MethodPost, "", "Idempotency-Key: 1"},
+		{"no body", http.MethodGet, "", "X-Any: 1"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := start(t)
+			address, requests := flaky(t)
+			fixture.target(t, address, func(target *store.Target) { target.KeepOrder = true })
+
+			attempts := 0
+
+			for range 4 {
+				uid := assert.Must(fixture.Add(&store.Arrival{
+					InboxID: fixture.inbox.ID, ReceivedAt: time.Now(), Method: test.method, Signature: signature.Unchecked,
+					Head: []byte(test.method + " /in/key HTTP/1.1\r\nHost: x\r\n" + test.header + "\r\n\r\n"), Body: []byte(test.body),
+				}))(t)
+
+				state := fixture.attempts(t, uid, 1)
+				attempts += len(state.Attempts)
+
+				if state.State == store.Waiting {
+					assert.OK(t, fixture.SkipWaiting(t.Context(), state.TargetID))
+				}
+			}
+
+			assert.Equal(t, "calls for as many attempts", len(requests()), attempts)
+		})
+	}
+}
+
+func TestKeepsTheQueryAsItCame(t *testing.T) {
+	t.Parallel()
+
+	fixture := start(t)
+	app := newApp(t, nil)
+	bare := fixture.target(t, app.URL+"/x")
+
+	for _, query := range []string{"", "?", "?&", "?a=1&", "?&a==1&&b;c&"} {
+		fixture.attempts(t, fixture.add(t, query, "x"), 1)
+		calls := app.got()
+		assert.Equal(t, query, calls[len(calls)-1].target, "/x"+query)
+	}
+
+	assert.OK(t, fixture.DeleteTarget(t.Context(), bare.ID))
+	fixture.target(t, app.URL+"/x?own=1&")
+
+	for query, want := range map[string]string{"": "?own=1&", "?": "?own=1&", "?a=1&": "?own=1&&a=1&"} {
+		fixture.attempts(t, fixture.add(t, query, "x"), 1)
+		calls := app.got()
+		assert.Equal(t, query, calls[len(calls)-1].target, "/x"+want)
+	}
 }
 
 // The webhook would otherwise be sent again and again, for as long as the disk is full.

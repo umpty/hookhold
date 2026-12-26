@@ -66,33 +66,45 @@ func TestKeepsNothingAfterChunks(t *testing.T) {
 	}
 }
 
-func TestLimitsConnections(t *testing.T) {
+func TestMakesRoomForNewConnections(t *testing.T) {
+	t.Parallel()
+
+	server := start(t, 3, nil)
+	oldest := dial(t, server)
+
+	for range 2 {
+		dial(t, server)
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	for range 5 {
+		fresh := dial(t, server)
+		send(t, fresh, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+		readAnswer(t, fresh)
+	}
+
+	_, err := oldest.Read(make([]byte, 1))
+	assert.True(t, "the oldest silent connection was closed", err != nil)
+}
+
+func TestLeavesConnectionsThatWorkAlone(t *testing.T) {
 	t.Parallel()
 
 	server := start(t, 1, nil)
 	first := dial(t, server)
-	send(t, first, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
-	readAnswer(t, first)
+	send(t, first, "POST / HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nbo")
+	time.Sleep(100 * time.Millisecond)
 
 	second := dial(t, server)
 	send(t, second, "GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+	assert.OK(t, second.SetReadDeadline(time.Now().Add(100*time.Millisecond)))
 
-	if err := second.SetReadDeadline(time.Now().Add(50 * time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
+	_, err := second.Read(make([]byte, 1))
+	assert.True(t, "the second waits", err != nil)
 
-	if _, err := second.Read(make([]byte, 1)); err == nil {
-		t.Error("the second connection was answered while the first was open")
-	}
-
-	if err := first.Close(); err != nil {
-		t.Fatal(err)
-	}
-
-	if err := second.SetReadDeadline(time.Now().Add(patience)); err != nil {
-		t.Fatal(err)
-	}
-
+	send(t, first, "dy")
+	readAnswer(t, first)
+	assert.OK(t, second.SetReadDeadline(time.Now().Add(patience)))
 	readAnswer(t, second)
 }
 
@@ -210,6 +222,7 @@ func start(t *testing.T, limit int, seen chan<- string) net.Addr {
 	server := &http.Server{
 		ReadHeaderTimeout: patience,
 		ConnContext:       wire.Context,
+		ConnState:         wire.State,
 		Handler: wire.Keep(http.HandlerFunc(func(_ http.ResponseWriter, request *http.Request) {
 			head := slices.Clone(wire.Head(request.Context()))
 

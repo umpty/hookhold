@@ -158,7 +158,9 @@ const pages = {
   inbox: "/inboxes/1",
   "new-inbox": "/inboxes/new",
   target: "/targets/2",
-  replay: "/replay?target=1",
+  replay: "/replay?target=1&all=yes&inbox=1",
+  "replay-failed": "/replay?target=2&all=yes&inbox=1&show=waiting",
+  delete: "/delete?all=yes",
   settings: "/settings",
   missing: "/nothing",
 };

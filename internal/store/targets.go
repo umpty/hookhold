@@ -134,6 +134,9 @@ func (s *Store) NewToken(ctx context.Context, id int64) (string, error) {
 	token := strings.ToLower(rand.Text() + rand.Text())
 	hash := sha256.Sum256([]byte(token))
 
+	// Whoever waits with the previous token has to notice.
+	defer s.Queued.Raise()
+
 	return token, s.change(ctx, "new token",
 		"UPDATE targets SET token_hash = ? WHERE id = ? AND kind = 'connection' AND deleted = 0", hash[:], id)
 }

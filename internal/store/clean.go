@@ -9,36 +9,62 @@ import (
 const (
 	cleanCount = 200
 	cleanBytes = 64 << 20
-	// farAhead is longer than any planned wait. Something later than that was planned by a clock that was wrong.
-	farAhead = 24 * time.Hour
-	expired  = "expired"
+	expired    = "expired"
 )
 
-// Clean removes a part of what came in before a time and of what belongs to deleted inboxes.
-// It returns true when there is more to remove.
-func (s *Store) Clean(ctx context.Context, before time.Time) (bool, error) {
-	ids, err := s.cleanable(ctx, before)
-	if err != nil {
-		return false, err
-	}
+// Cleaned is what one step of cleaning did.
+type Cleaned struct {
+	// Undelivered counts webhooks that were deleted while they still waited for a target.
+	Undelivered int64
+	// More is set when there is more to do.
+	More bool
+}
 
-	if err := s.remove(ctx, ids); err != nil {
-		return false, err
+// Clean removes a part of what is older than a duration and of what belongs to deleted inboxes.
+func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) {
+	ids, err := s.cleanable(ctx, s.tick()-keep)
+	if err != nil {
+		return Cleaned{}, err
 	}
 
 	if len(ids) == 0 {
-		return s.tidy(ctx)
+		more, failure := s.tidy(ctx)
+
+		return Cleaned{More: more}, failure
+	}
+
+	undelivered, err := s.remove(ctx, ids)
+	if err != nil {
+		return Cleaned{}, err
 	}
 
 	s.Changed.Raise()
 
-	return true, nil
+	return Cleaned{Undelivered: undelivered, More: true}, nil
 }
 
-func (s *Store) cleanable(ctx context.Context, before time.Time) ([]int64, error) {
-	rows, err := s.read.QueryContext(ctx, `SELECT id, size FROM (SELECT id, size FROM requests WHERE received_at < ?1 LIMIT ?2)
+// Delete removes every request that the filter finds up to a number, and tells how many.
+func (s *Store) Delete(ctx context.Context, filter *Filter, newest int64) (int, error) {
+	defer s.Changed.Raise()
+
+	for total := 0; ; {
+		ids, err := s.matching(ctx, filter, 0, newest, cleanCount)
+		if err != nil || len(ids) == 0 {
+			return total, err
+		}
+
+		if err := s.transaction(ctx, func(transaction *sql.Tx) error { return deleteRequests(ctx, transaction, ids) }); err != nil {
+			return total, err
+		}
+
+		total += len(ids)
+	}
+}
+
+func (s *Store) cleanable(ctx context.Context, before time.Duration) ([]int64, error) {
+	rows, err := s.read.QueryContext(ctx, `SELECT id, size FROM (SELECT id, size FROM requests WHERE tick < ?1 LIMIT ?2)
 		UNION SELECT id, size FROM (SELECT r.id, r.size FROM inboxes i JOIN requests r ON r.inbox_id = i.id WHERE i.deleted = 1 LIMIT ?2)`,
-		stamp(before), cleanCount)
+		before.Milliseconds(), cleanCount)
 	if err != nil {
 		return nil, wrap("clean", err)
 	}
@@ -64,45 +90,50 @@ func (s *Store) cleanable(ctx context.Context, before time.Time) ([]int64, error
 	return ids, err
 }
 
-func (s *Store) remove(ctx context.Context, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
-	}
-
+// remove deletes what is too old. What never arrived anywhere is counted, so that it does not vanish without a word.
+func (s *Store) remove(ctx context.Context, ids []int64) (undelivered int64, err error) {
 	now := stamp(s.options.Now())
 
-	return s.transaction(ctx, func(transaction *sql.Tx) error {
+	err = s.transaction(ctx, func(transaction *sql.Tx) error {
 		for _, id := range ids {
-			// What never arrived anywhere is counted, so that it does not vanish without a word.
-			_, err := transaction.ExecContext(ctx, `INSERT INTO refusals (inbox_id, reason, count, last_at)
+			result, failure := transaction.ExecContext(ctx, `INSERT INTO refusals (inbox_id, reason, count, last_at)
 				SELECT r.inbox_id, ?1, 1, ?2 FROM requests r JOIN inboxes i ON i.id = r.inbox_id AND i.deleted = 0
 				WHERE r.id = ?3 AND EXISTS (SELECT 1 FROM deliveries WHERE request_id = r.id AND state = 'waiting')
 				ON CONFLICT DO UPDATE SET count = count + 1, last_at = excluded.last_at`, expired, now, id)
-			if err != nil {
-				return wrap("clean", err)
+			if failure != nil {
+				return wrap("clean", failure)
 			}
 
-			if _, err := transaction.ExecContext(ctx, "DELETE FROM requests WHERE id = ?", id); err != nil {
-				return wrap("clean", err)
+			counted, failure := result.RowsAffected()
+			if failure != nil {
+				return wrap("clean", failure)
 			}
+
+			undelivered += counted
 		}
 
-		return nil
+		return deleteRequests(ctx, transaction, ids)
 	})
+
+	return undelivered, err
+}
+
+func deleteRequests(ctx context.Context, transaction *sql.Tx, ids []int64) error {
+	for _, id := range ids {
+		if _, err := transaction.ExecContext(ctx, "DELETE FROM requests WHERE id = ?", id); err != nil {
+			return wrap("delete", err)
+		}
+	}
+
+	return nil
 }
 
 func (s *Store) tidy(ctx context.Context) (bool, error) {
-	now := s.options.Now()
-
-	for _, step := range []struct {
-		query     string
-		arguments []any
-	}{
-		{"DELETE FROM targets WHERE inbox_id IN (SELECT id FROM inboxes WHERE deleted = 1)", nil},
-		{"DELETE FROM inboxes WHERE deleted = 1", nil},
-		{"UPDATE deliveries SET next_at = ? WHERE state = 'waiting' AND next_at > ?", []any{stamp(now), stamp(now.Add(farAhead))}},
+	for _, query := range []string{
+		"DELETE FROM targets WHERE inbox_id IN (SELECT id FROM inboxes WHERE deleted = 1)",
+		"DELETE FROM inboxes WHERE deleted = 1",
 	} {
-		if _, err := s.write.ExecContext(ctx, step.query, step.arguments...); err != nil {
+		if _, err := s.write.ExecContext(ctx, query); err != nil {
 			return false, wrap("clean", err)
 		}
 	}

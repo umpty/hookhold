@@ -37,6 +37,8 @@ type listPage struct {
 	Shows []choice
 	// Targets are where the requests can be sent again. They are only known when one inbox is chosen.
 	Targets []store.TargetState
+	// Preferred is the target that is offered first.
+	Preferred int64
 }
 
 type choice struct {
@@ -61,7 +63,7 @@ func cut(text string, length int) string {
 	return text[:min(len(text), length)]
 }
 
-func queryOf(filter store.Filter) url.Values {
+func queryOf(filter *store.Filter) url.Values {
 	values := url.Values{}
 	if filter.InboxID != 0 {
 		values.Set("inbox", strconv.FormatInt(filter.InboxID, 10))
@@ -94,7 +96,7 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 		return redirect(writer, request, "/inboxes")
 	}
 
-	list, err := w.store.List(ctx, filter, before, pageLength)
+	list, err := w.store.List(ctx, &filter, before, pageLength)
 	if err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
@@ -106,20 +108,33 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 
 	content := listPage{
 		Filter: filter, Inboxes: inboxes, Page: list, Live: before == 0 && filter.Text == "", Shows: shows(), Full: usage.Full,
-		First: before == 0 && len(queryOf(filter)) == 0 && len(list.Requests) == 0,
+		First: before == 0 && len(queryOf(&filter)) == 0 && len(list.Requests) == 0,
 	}
 
 	if content.Targets, err = w.store.Targets(ctx, filter.InboxID); err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
+	content.Preferred = preferred(content.Targets, filter.Show)
+
 	if list.Before != 0 {
-		older := queryOf(filter)
+		older := queryOf(&filter)
 		older.Set("before", strconv.FormatInt(list.Before, 10))
 		content.Older = "/?" + older.Encode()
 	}
 
 	return w.show(writer, requestsPage, page{Title: "Requests", Section: requestsPage, Data: content})
+}
+
+// preferred finds the target where the shown requests failed or wait.
+func preferred(targets []store.TargetState, show store.Show) int64 {
+	for index := range targets {
+		if show == store.ShowFailed && targets[index].Failed > 0 || show == store.ShowWaiting && targets[index].Waiting > 0 {
+			return targets[index].ID
+		}
+	}
+
+	return 0
 }
 
 type requestPage struct {

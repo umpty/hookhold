@@ -229,7 +229,7 @@ func (w *Web) showDeleteInbox(writer http.ResponseWriter, request *http.Request)
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
-	count, err := w.store.Count(request.Context(), store.Filter{InboxID: state.ID}, newest)
+	count, err := w.store.Count(request.Context(), &store.Filter{InboxID: state.ID}, newest)
 	if err != nil {
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
@@ -246,6 +246,12 @@ type confirmation struct {
 	Path   string
 	Back   string
 	Fields []field
+	// Notes say what is unusual.
+	Notes []string
+	// Tick offers to include more. It is shown when it has a name.
+	Tick field
+	// Idle is set when there is nothing to do.
+	Idle bool
 }
 
 type field struct {

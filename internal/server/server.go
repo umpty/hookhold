@@ -2,6 +2,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -25,16 +26,19 @@ import (
 )
 
 const (
-	headTime    = 10 * time.Second
-	idleTime    = 60 * time.Second
-	writeTime   = 60 * time.Second
-	stopTime    = 8 * time.Second
-	readyTime   = 2 * time.Second
-	headBytes   = 64 << 10
-	connections = 2000
-	codeLength  = 12
-	bodyMemory  = 128 << 20
-	bodyShare   = 4
+	headTime   = 10 * time.Second
+	idleTime   = 60 * time.Second
+	writeTime  = 60 * time.Second
+	stopTime   = 8 * time.Second
+	readyTime  = 2 * time.Second
+	headBytes  = 64 << 10
+	pageTime   = 10 * time.Second
+	restTime   = time.Second
+	pageBytes  = 64 << 10
+	pageShare  = 4
+	codeLength = 12
+	bodyMemory = 128 << 20
+	bodyShare  = 4
 )
 
 // Server is a running hookhold.
@@ -147,15 +151,16 @@ func (s *Server) servers(listeners []net.Listener) []listening {
 		return []listening{s.server(listeners[0], s.route(s.web))}
 	}
 
-	return []listening{s.server(listeners[0], s.route(http.NotFoundHandler())), s.server(listeners[1], s.health(s.web))}
+	return []listening{s.server(listeners[0], s.route(http.NotFoundHandler())), s.server(listeners[1], s.health(s.orderly(s.web)))}
 }
 
 func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 	return listening{
-		listener: wire.Listen(listener, connections),
+		listener: wire.Listen(listener, s.settings.Connections),
 		server: &http.Server{
-			Handler:           wire.Keep(handler),
+			Handler:           wire.Keep(s.prompt(handler)),
 			ConnContext:       wire.Context,
+			ConnState:         wire.State,
 			ReadHeaderTimeout: headTime,
 			WriteTimeout:      writeTime + headTime + writeTime,
 			IdleTimeout:       idleTime,
@@ -165,16 +170,92 @@ func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 	}
 }
 
+// orderly keeps strangers from holding what webhooks need. Everything but a webhook has to arrive as a whole within
+// seconds, and gets no more than a part of the connections.
+func (s *Server) orderly(next http.Handler) http.Handler {
+	places := make(chan struct{}, max(s.settings.Connections/pageShare, 1))
+
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		select {
+		case places <- struct{}{}:
+			defer func() { <-places }()
+		default:
+			turnAway(writer, http.StatusServiceUnavailable, "too many visitors, try again later")
+
+			return
+		}
+
+		control := http.NewResponseController(writer)
+		body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, pageBytes))
+
+		if _, large := errors.AsType[*http.MaxBytesError](err); large {
+			turnAway(writer, http.StatusRequestEntityTooLarge, "too large")
+
+			return
+		}
+
+		// The connection stays open for long on some paths, so the limit ends with the body. Without all of the body
+		// it has to stay, because the HTTP server reads what is left.
+		if err == nil {
+			err = control.SetReadDeadline(time.Time{})
+		}
+
+		if err != nil {
+			turnAway(writer, http.StatusRequestTimeout, "the request did not arrive in time")
+
+			return
+		}
+
+		if len(body) > 0 {
+			request.Body = io.NopCloser(bytes.NewReader(body))
+		}
+
+		next.ServeHTTP(writer, request)
+	})
+}
+
+// hurry leaves little time for a body that nobody wants. The HTTP server reads it after the answer.
+func hurry(writer http.ResponseWriter) {
+	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(restTime)); err != nil {
+		writer.Header().Set("Connection", "close")
+	}
+}
+
+func turnAway(writer http.ResponseWriter, status int, text string) {
+	hurry(writer)
+	writer.Header().Set("Connection", "close")
+	writer.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	writer.Header().Set("Retry-After", "10")
+	writer.WriteHeader(status)
+	say(writer, text+"\n")
+}
+
+// prompt gives every request a time to arrive, also the rest of a body that nobody wants to read.
+// The intake allows more once it knows the address.
+func (s *Server) prompt(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(pageTime)); err != nil {
+			s.log.Error("a request has no limit in time", "error", err)
+			turnAway(writer, http.StatusServiceUnavailable, "try again later")
+
+			return
+		}
+
+		next.ServeHTTP(writer, request)
+	})
+}
+
 // route takes webhooks out before anything looks at the path, because a router would clean it up or redirect.
 func (s *Server) route(rest http.Handler) http.Handler {
-	others := s.health(rest)
+	others := s.health(s.orderly(rest))
+	programs := s.orderly(s.hub)
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch {
 		case strings.HasPrefix(request.URL.Path, intake.Prefix):
 			s.intake.ServeHTTP(writer, request)
 		case strings.HasPrefix(request.URL.Path, link.Prefix):
-			s.hub.ServeHTTP(writer, request)
+			programs.ServeHTTP(writer, request)
 		default:
 			others.ServeHTTP(writer, request)
 		}
@@ -184,6 +265,7 @@ func (s *Server) route(rest http.Handler) http.Handler {
 func (s *Server) health(next http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(writer http.ResponseWriter, _ *http.Request) {
+		hurry(writer)
 		say(writer, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", s.ready)
@@ -193,7 +275,9 @@ func (s *Server) health(next http.Handler) http.Handler {
 }
 
 func (s *Server) ready(writer http.ResponseWriter, request *http.Request) {
-	ctx, cancel := context.WithTimeout(request.Context(), readyTime)
+	hurry(writer)
+
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(request.Context()), readyTime)
 	defer cancel()
 
 	fail := func(text string) {
@@ -287,8 +371,7 @@ func (s *Server) serve(ctx context.Context, servers []listening) error {
 	return problem
 }
 
-// clean removes what is too old, in small steps, so that webhooks never wait long for the disk.
-// It does not begin at once, because the clock of a machine that just started can be wrong.
+// clean keeps the time and removes what is too old, in small steps, so that webhooks never wait long for the disk.
 func (s *Server) clean(ctx context.Context) {
 	ticker := time.NewTicker(s.settings.CleanEvery)
 	defer ticker.Stop()
@@ -300,14 +383,34 @@ func (s *Server) clean(ctx context.Context) {
 			return
 		}
 
-		for more := true; more && ctx.Err() == nil; {
-			var err error
-
-			more, err = s.store.Clean(ctx, s.now().Add(-s.settings.Keep))
-			if err != nil && ctx.Err() == nil {
-				s.log.Error("old webhooks are not deleted", "error", err)
-			}
+		drift, err := s.store.KeepTime(ctx)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("the time is not written down", "error", err)
 		}
+
+		if drift != 0 {
+			s.log.Warn("the clock of the machine was set", "by", drift.String())
+		}
+
+		s.cleanAll(ctx)
+	}
+}
+
+func (s *Server) cleanAll(ctx context.Context) {
+	var undelivered int64
+
+	for more := true; more && ctx.Err() == nil; {
+		cleaned, err := s.store.Clean(ctx, s.settings.Keep)
+		if err != nil && ctx.Err() == nil {
+			s.log.Error("old webhooks are not deleted", "error", err)
+		}
+
+		undelivered += cleaned.Undelivered
+		more = cleaned.More
+	}
+
+	if undelivered > 0 {
+		s.log.Warn("webhooks were deleted by age before they reached their target", "count", undelivered)
 	}
 }
 

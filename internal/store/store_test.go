@@ -27,8 +27,9 @@ const (
 )
 
 type clock struct {
-	mutex sync.Mutex
-	now   time.Time
+	mutex  sync.Mutex
+	now    time.Time
+	passed time.Duration
 }
 
 func (c *clock) Now() time.Time {
@@ -38,7 +39,24 @@ func (c *clock) Now() time.Time {
 	return c.now
 }
 
+func (c *clock) Passed() time.Duration {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	return c.passed
+}
+
+// Move lets time pass.
 func (c *clock) Move(by time.Duration) {
+	c.mutex.Lock()
+	defer c.mutex.Unlock()
+
+	c.now = c.now.Add(by)
+	c.passed += by
+}
+
+// Set turns the hands of the clock while no time passes.
+func (c *clock) Set(by time.Duration) {
 	c.mutex.Lock()
 	defer c.mutex.Unlock()
 
@@ -61,7 +79,7 @@ func open(t *testing.T) *fixture {
 	t.Helper()
 
 	fixture := &fixture{clock: newClock(), directory: t.TempDir()}
-	fixture.Store = openAt(t, store.Options{Directory: fixture.directory, Now: fixture.clock.Now})
+	fixture.Store = openAt(t, store.Options{Directory: fixture.directory, Now: fixture.clock.Now, Passed: fixture.clock.Passed})
 	fixture.inbox = assert.Must(fixture.CreateInbox(t.Context(), "Shop", signature.Scheme{Provider: signature.Stripe, Secrets: []string{"x"}}))(t)
 
 	return fixture
@@ -113,7 +131,7 @@ func (f *fixture) target(t *testing.T, change ...func(*store.Target)) store.Targ
 	return assert.Must(f.CreateTarget(t.Context(), &target))(t)
 }
 
-func (f *fixture) list(t *testing.T, filter store.Filter) []store.Request {
+func (f *fixture) list(t *testing.T, filter *store.Filter) []store.Request {
 	t.Helper()
 
 	return assert.Must(f.List(t.Context(), filter, 0, 1000))(t).Requests
@@ -192,7 +210,7 @@ func TestStoresWhatArrivesAtOnce(t *testing.T) {
 
 	wait.Wait()
 
-	if count := len(fixture.list(t, store.Filter{})); count != senders*each {
+	if count := len(fixture.list(t, &store.Filter{})); count != senders*each {
 		t.Errorf("%d requests, want %d", count, senders*each)
 	}
 
@@ -224,7 +242,7 @@ func TestOneBadArrivalDoesNotHarmTheOthers(t *testing.T) {
 
 	wait.Wait()
 
-	if count := len(fixture.list(t, store.Filter{})); count != 40 {
+	if count := len(fixture.list(t, &store.Filter{})); count != 40 {
 		t.Errorf("%d requests, want 40", count)
 	}
 }
@@ -286,7 +304,7 @@ func TestQueuesOnlyWhatIsSignedWell(t *testing.T) {
 		}
 	}
 
-	if unsigned := fixture.list(t, store.Filter{Show: store.ShowUnsigned}); len(unsigned) != 3 {
+	if unsigned := fixture.list(t, &store.Filter{Show: store.ShowUnsigned}); len(unsigned) != 3 {
 		t.Errorf("%d in the list of bad signatures, want 3", len(unsigned))
 	}
 
@@ -359,18 +377,18 @@ func TestListsInPages(t *testing.T) {
 
 	slices.Reverse(want)
 
-	for _, filter := range []store.Filter{{}, {InboxID: fixture.inbox.ID}, {Text: rare}, {Text: "A: b"}} {
+	for _, filter := range []*store.Filter{{}, {InboxID: fixture.inbox.ID}, {Text: rare}, {Text: "A: b"}} {
 		assert.Equal(t, fmt.Sprintf("%+v", filter), fixture.pages(t, filter), want)
 	}
 
-	assert.Equal(t, "search", uids(fixture.list(t, store.Filter{Text: "needle 7"})), []string{want[17]})
+	assert.Equal(t, "search", uids(fixture.list(t, &store.Filter{Text: "needle 7"})), []string{want[17]})
 
-	for _, filter := range []store.Filter{{InboxID: 99}, {Text: "nothing"}, {Show: "other"}, {Show: store.ShowFailed}, {Show: store.ShowWaiting}} {
+	for _, filter := range []*store.Filter{{InboxID: 99}, {Text: "nothing"}, {Show: "other"}, {Show: store.ShowFailed}, {Show: store.ShowWaiting}} {
 		assert.Equal(t, fmt.Sprintf("%+v", filter), len(fixture.list(t, filter)), 0)
 	}
 }
 
-func (f *fixture) pages(t *testing.T, filter store.Filter) []string {
+func (f *fixture) pages(t *testing.T, filter *store.Filter) []string {
 	t.Helper()
 
 	var got []string
@@ -412,7 +430,7 @@ func TestSearchCrossesWindows(t *testing.T) {
 
 	wait.Wait()
 
-	found := assert.Must(fixture.List(t.Context(), store.Filter{Text: rare}, 0, 5))(t)
+	found := assert.Must(fixture.List(t.Context(), &store.Filter{Text: rare}, 0, 5))(t)
 	if len(found.Requests) != 1 || found.Requests[0].UID != first || found.Before != 0 {
 		t.Errorf("found %d, next %d", len(found.Requests), found.Before)
 	}
@@ -444,7 +462,7 @@ func TestSearchStopsInTimeAndGoesOn(t *testing.T) {
 
 		return slow.Now()
 	}})
-	filter := store.Filter{Text: rare}
+	filter := &store.Filter{Text: rare}
 
 	page := assert.Must(reopened.List(t.Context(), filter, 0, 10))(t)
 	assert.Equal(t, "found at first", len(page.Requests), 0)
@@ -521,7 +539,7 @@ func TestNotesAttempts(t *testing.T) {
 	_, err := fixture.Delivery(t.Context(), id)
 	assert.Is(t, "a failed delivery", err, store.ErrNotFound)
 
-	failed := fixture.list(t, store.Filter{Show: store.ShowFailed})
+	failed := fixture.list(t, &store.Filter{Show: store.ShowFailed})
 	assert.Equal(t, "failed", uids(failed), []string{uid})
 	assert.Equal(t, "failed", failed[0].Failed, 1)
 
@@ -544,14 +562,14 @@ func TestReplaysChosenRequests(t *testing.T) {
 		fixture.finish(t, id, store.Failed, 0)
 	}
 
-	assert.Equal(t, "replayed", assert.Must(fixture.Replay(t.Context(), chosen, target.ID))(t), 3)
+	assert.Equal(t, "replayed", assert.Must(fixture.Replay(t.Context(), &store.Filter{UIDs: chosen}, 99, target.ID))(t), 3)
 	assert.Equal(t, "due, one that waits is not sent twice", len(fixture.due(t, &target)), 3)
-	assert.Equal(t, "still failed", len(fixture.list(t, store.Filter{Show: store.ShowFailed})), 0)
+	assert.Equal(t, "still failed", len(fixture.list(t, &store.Filter{Show: store.ShowFailed})), 0)
 
 	other := assert.Must(fixture.CreateInbox(t.Context(), "Other", signature.Scheme{}))(t)
 	foreign := fixture.target(t, func(target *store.Target) { target.InboxID = other.ID })
-	_, err := fixture.Replay(t.Context(), chosen, foreign.ID)
-	assert.Is(t, "a target of another inbox", err, store.ErrNotFound)
+	assert.Equal(t, "to a target of another inbox", assert.Must(fixture.Replay(t.Context(), &store.Filter{UIDs: chosen}, 99, foreign.ID))(t), 0)
+	assert.Equal(t, "nothing chosen", assert.Must(fixture.Replay(t.Context(), &store.Filter{UIDs: []string{}}, 99, target.ID))(t), 0)
 }
 
 func TestReplaysWhatAFilterFinds(t *testing.T) {
@@ -572,15 +590,15 @@ func TestReplaysWhatAFilterFinds(t *testing.T) {
 	newest := assert.Must(fixture.Newest(ctx))(t)
 	fixture.add(t, "4")
 
-	filter := store.Filter{Show: store.ShowFailed}
+	filter := &store.Filter{Show: store.ShowFailed}
 	assert.Equal(t, "count", assert.Must(fixture.Count(ctx, filter, newest))(t), 3)
-	assert.Equal(t, "replayed", assert.Must(fixture.ReplayAll(ctx, filter, newest, target.ID))(t), 3)
+	assert.Equal(t, "replayed", assert.Must(fixture.Replay(ctx, filter, newest, target.ID))(t), 3)
 
 	other := assert.Must(fixture.CreateInbox(ctx, "Other", signature.Scheme{}))(t)
 	foreign := fixture.target(t, func(target *store.Target) { target.InboxID = other.ID })
-	assert.Equal(t, "replayed to a target of another inbox", assert.Must(fixture.ReplayAll(ctx, store.Filter{}, newest, foreign.ID))(t), 0)
+	assert.Equal(t, "replayed to a target of another inbox", assert.Must(fixture.Replay(ctx, &store.Filter{}, newest, foreign.ID))(t), 0)
 
-	_, err := fixture.ReplayAll(ctx, filter, newest, 99)
+	_, err := fixture.Replay(ctx, filter, newest, 99)
 	assert.Is(t, "no target", err, store.ErrNotFound)
 }
 
@@ -604,7 +622,7 @@ func TestReplaysMoreThanOneBatch(t *testing.T) {
 	target := fixture.target(t)
 	newest := assert.Must(fixture.Newest(t.Context()))(t)
 
-	if count := assert.Must(fixture.ReplayAll(t.Context(), store.Filter{}, newest, target.ID))(t); count != 2100 {
+	if count := assert.Must(fixture.Replay(t.Context(), &store.Filter{}, newest, target.ID))(t); count != 2100 {
 		t.Errorf("replayed %d, want 2100", count)
 	}
 
@@ -750,7 +768,7 @@ func TestDeletesInboxes(t *testing.T) {
 		t.Errorf("a deleted inbox takes requests: %v", err)
 	}
 
-	clean(t, fixture, fixture.clock.Now().Add(-time.Hour))
+	clean(t, fixture, time.Hour)
 
 	if _, err := fixture.Request(ctx, uid); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("the request of the deleted inbox is still there: %v", err)
@@ -759,10 +777,16 @@ func TestDeletesInboxes(t *testing.T) {
 	assert.Must(fixture.Request(ctx, stays))(t)
 }
 
-func clean(t *testing.T, fixture *fixture, before time.Time) {
+func clean(t *testing.T, fixture *fixture, keep time.Duration) (undelivered int64) {
 	t.Helper()
 
-	for assert.Must(fixture.Clean(t.Context(), before))(t) {
+	for {
+		cleaned := assert.Must(fixture.Clean(t.Context(), keep))(t)
+		undelivered += cleaned.Undelivered
+
+		if !cleaned.More {
+			return undelivered
+		}
 	}
 }
 
@@ -781,12 +805,10 @@ func TestRemovesWhatIsOld(t *testing.T) {
 	fixture.finish(t, fixture.due(t, &target)[0], store.Delivered, 0)
 
 	before := assert.Must(fixture.Usage(t.Context()))(t).Used
-	cut := fixture.clock.Now().Add(time.Second)
-
 	fixture.clock.Move(time.Hour)
 
 	young := fixture.add(t, "young", event("a"))
-	clean(t, fixture, cut)
+	assert.Equal(t, "undelivered", clean(t, fixture, time.Minute), 19)
 
 	assert.OK(t, fixture.Exec(t.Context(), "PRAGMA wal_checkpoint(TRUNCATE)"))
 
@@ -815,18 +837,231 @@ func TestRemovesWhatIsOld(t *testing.T) {
 	}
 }
 
-func TestForgetsAWrongClock(t *testing.T) {
+const day = 24 * time.Hour
+
+func (f *fixture) reopen(t *testing.T) {
+	t.Helper()
+	assert.OK(t, f.Close())
+
+	f.clock.mutex.Lock()
+	f.clock.passed = 0
+	f.clock.mutex.Unlock()
+
+	f.Store = openAt(t, store.Options{Directory: f.directory, Now: f.clock.Now, Passed: f.clock.Passed})
+}
+
+func TestAClockThatJumpsAheadDeletesNothing(t *testing.T) {
 	t.Parallel()
 
 	fixture := open(t)
 	target := fixture.target(t)
-	fixture.add(t, "x")
-	fixture.finish(t, fixture.due(t, &target)[0], store.Waiting, 1000*time.Hour)
-	clean(t, fixture, fixture.clock.Now().Add(-time.Hour))
+	uid := fixture.add(t, "x")
+	assert.Equal(t, "drift", assert.Must(fixture.KeepTime(t.Context()))(t), 0)
 
-	if count := len(fixture.due(t, &target)); count != 1 {
-		t.Errorf("%d due, want 1", count)
+	fixture.clock.Set(31 * day)
+	assert.Equal(t, "drift", assert.Must(fixture.KeepTime(t.Context()))(t), 31*day)
+	clean(t, fixture, 30*day)
+	assert.Must(fixture.Request(t.Context(), uid))(t)
+
+	fixture.reopen(t)
+	clean(t, fixture, 30*day)
+	fixture.clock.Set(31 * day)
+	fixture.reopen(t)
+	clean(t, fixture, 30*day)
+	assert.Must(fixture.Request(t.Context(), uid))(t)
+	assert.Equal(t, "due", len(fixture.due(t, &target)), 1)
+
+	for range 30 {
+		fixture.clock.Move(day)
 	}
+
+	clean(t, fixture, 30*day)
+
+	_, err := fixture.Request(t.Context(), uid)
+	assert.Is(t, "after the time has really passed", err, store.ErrNotFound)
+}
+
+func TestTheAgeGoesOnAfterARestart(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	uid := fixture.add(t, "x")
+
+	for range 3 {
+		fixture.clock.Move(10 * time.Hour)
+		assert.Must(fixture.KeepTime(t.Context()))(t)
+		fixture.reopen(t)
+	}
+
+	clean(t, fixture, 31*time.Hour)
+	assert.Must(fixture.Request(t.Context(), uid))(t)
+	clean(t, fixture, 29*time.Hour)
+
+	_, err := fixture.Request(t.Context(), uid)
+	assert.Is(t, "after 30 hours in three runs", err, store.ErrNotFound)
+}
+
+func TestPlansAgainWhenTheClockGoesBack(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range []struct {
+		name   string
+		notice func(*testing.T, *fixture)
+	}{
+		{"while it runs", func(t *testing.T, fixture *fixture) {
+			t.Helper()
+			assert.Equal(t, "drift", assert.Must(fixture.KeepTime(t.Context()))(t), -5*time.Hour)
+		}},
+		{"while it was stopped", func(t *testing.T, fixture *fixture) {
+			t.Helper()
+			fixture.reopen(t)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			fixture := open(t)
+			target := fixture.target(t)
+			fixture.add(t, "x")
+			assert.Must(fixture.KeepTime(t.Context()))(t)
+			fixture.finish(t, fixture.due(t, &target)[0], store.Waiting, time.Minute)
+			fixture.clock.Set(-5 * time.Hour)
+			test.notice(t, fixture)
+
+			_, next, err := fixture.Due(t.Context(), &target, 1)
+			assert.OK(t, err)
+			assert.Equal(t, "next attempt", next.Sub(fixture.clock.Now()), time.Minute)
+			fixture.clock.Move(time.Minute)
+			assert.Equal(t, "due after a minute", len(fixture.due(t, &target)), 1)
+		})
+	}
+}
+
+func TestBadSignaturesDoNotFillTheStorage(t *testing.T) {
+	t.Parallel()
+
+	directory := t.TempDir()
+	opened := openAt(t, store.Options{Directory: directory, MaxStorage: 40 << 20})
+	fixture := &fixture{Store: opened, clock: newClock(), directory: directory}
+	fixture.inbox = assert.Must(opened.CreateInbox(t.Context(), "x", signature.Scheme{}))(t)
+
+	refused := 0
+
+	for range 28 {
+		_, err := opened.Add(&store.Arrival{
+			InboxID: fixture.inbox.ID, ReceivedAt: fixture.clock.Now(), Signature: signature.Wrong, Body: make([]byte, 900<<10),
+		})
+		if errors.Is(err, store.ErrUnsigned) {
+			refused++
+		} else {
+			assert.OK(t, err)
+		}
+	}
+
+	assert.Equal(t, "refused", refused, 26)
+
+	for range 10 {
+		fixture.add(t, strings.Repeat("x", 1<<20))
+	}
+}
+
+func TestLimitsTheNumberOfBadSignatures(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	fixture.addAtOnce(t, 1000, signed(signature.Missing))
+
+	_, err := fixture.Add(&store.Arrival{InboxID: fixture.inbox.ID, Signature: signature.Wrong})
+	assert.Is(t, "one more", err, store.ErrUnsigned)
+	fixture.add(t, "x")
+}
+
+func (f *fixture) addAtOnce(t *testing.T, count int, change ...func(*store.Arrival)) {
+	t.Helper()
+
+	var wait sync.WaitGroup
+
+	for range 100 {
+		wait.Go(func() {
+			for range count / 100 {
+				f.add(t, "x", change...)
+			}
+		})
+	}
+
+	wait.Wait()
+}
+
+func TestNeverGoesOverTheLimit(t *testing.T) {
+	t.Parallel()
+
+	const limit = 20 << 20
+
+	opened := openAt(t, store.Options{Directory: t.TempDir(), MaxStorage: limit})
+	inbox := assert.Must(opened.CreateInbox(t.Context(), "x", signature.Scheme{}))(t)
+
+	var wait sync.WaitGroup
+
+	for range 28 {
+		wait.Go(func() {
+			_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Unchecked, Body: make([]byte, 4<<20)})
+			assert.True(t, "it is stored or refused because the storage is full", err == nil || errors.Is(err, store.ErrFull))
+		})
+	}
+
+	wait.Wait()
+
+	used := assert.Must(opened.Usage(t.Context()))(t).Used
+	assert.True(t, fmt.Sprintf("%d bytes are within the limit and use most of it", used), used <= limit && used > limit/2)
+
+	_, err := opened.Add(&store.Arrival{InboxID: inbox.ID, Signature: signature.Unchecked, Body: []byte("small")})
+	assert.Is(t, "a small one still fits", err, nil)
+}
+
+func TestDeletesWhatTheOwnerChooses(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	ctx := t.Context()
+	fixture.target(t)
+
+	first, second := fixture.add(t, "1"), fixture.add(t, "2")
+	kept := fixture.add(t, "3")
+
+	assert.Equal(t, "deleted", assert.Must(fixture.Delete(ctx, &store.Filter{UIDs: []string{first, second, "unknown"}}, 99))(t), 2)
+	assert.Equal(t, "left", uids(fixture.list(t, &store.Filter{})), []string{kept})
+
+	fixture.addAtOnce(t, 500, signed(signature.Wrong))
+	newest := assert.Must(fixture.Newest(ctx))(t)
+	late := fixture.add(t, "late", signed(signature.Wrong))
+
+	assert.Equal(t, "deleted", assert.Must(fixture.Delete(ctx, &store.Filter{Show: store.ShowUnsigned}, newest))(t), 500)
+	assert.Equal(t, "left", uids(fixture.list(t, &store.Filter{})), []string{late, kept})
+	assert.Equal(t, "counted as lost", len(assert.Must(fixture.Inboxes(ctx))(t)[0].Refused), 0)
+}
+
+func TestReplaysOnlyWhatFailedThere(t *testing.T) {
+	t.Parallel()
+
+	fixture := open(t)
+	ctx := t.Context()
+	good, bad := fixture.target(t), fixture.target(t)
+	uid := fixture.add(t, "x")
+	fixture.finish(t, fixture.due(t, &good)[0], store.Delivered, 0)
+	fixture.finish(t, fixture.due(t, &bad)[0], store.Failed, 0)
+	fixture.add(t, "forged", signed(signature.Wrong))
+
+	newest := assert.Must(fixture.Newest(ctx))(t)
+
+	for target, want := range map[int64]int{good.ID: 0, bad.ID: 1} {
+		filter := &store.Filter{Show: store.ShowFailed, TargetID: target}
+		assert.Equal(t, "count", assert.Must(fixture.Count(ctx, filter, newest))(t), want)
+		assert.Equal(t, "replayed", assert.Must(fixture.Replay(ctx, filter, newest, target))(t), want)
+	}
+
+	assert.Equal(t, "at the good one", len(fixture.due(t, &good)), 0)
+	assert.Equal(t, "with a good signature", assert.Must(fixture.Replay(ctx, &store.Filter{Signed: true}, newest, good.ID))(t), 1)
+	assert.Equal(t, "what waits now", uids(fixture.list(t, &store.Filter{Show: store.ShowWaiting, TargetID: good.ID})), []string{uid})
 }
 
 func (f *fixture) valid(t *testing.T, secret string) bool {
@@ -850,8 +1085,6 @@ func TestTellsSessionsApart(t *testing.T) {
 
 func TestSessionsEnd(t *testing.T) {
 	t.Parallel()
-
-	const day = 24 * time.Hour
 
 	fixture := open(t)
 	used := assert.Must(fixture.NewSession(t.Context()))(t)
@@ -1062,8 +1295,8 @@ func TestEveryCallSaysWhenTheDatabaseIsGone(t *testing.T) {
 		"NewToken":       only(fixture.NewToken(ctx, 1)),
 		"Targets":        only(fixture.Targets(ctx, 1)),
 		"ActiveTargets":  only(fixture.ActiveTargets(ctx)),
-		"List":           only(fixture.List(ctx, store.Filter{}, 0, 1)),
-		"search":         only(fixture.List(ctx, store.Filter{Text: "x"}, 9, 1)),
+		"List":           only(fixture.List(ctx, &store.Filter{}, 0, 1)),
+		"search":         only(fixture.List(ctx, &store.Filter{Text: "x"}, 9, 1)),
 		"Request":        only(fixture.Request(ctx, "x")),
 		"Content":        only(fixture.Content(ctx, 1)),
 		"Newest":         only(fixture.Newest(ctx)),
@@ -1072,11 +1305,12 @@ func TestEveryCallSaysWhenTheDatabaseIsGone(t *testing.T) {
 		"Finish":         fixture.Finish(ctx, 1, &store.Attempt{}, store.Outcome{}),
 		"RetryNow":       fixture.RetryNow(ctx, 1),
 		"SkipWaiting":    fixture.SkipWaiting(ctx, 1),
-		"Replay":         only(fixture.Replay(ctx, []string{"x"}, 1)),
-		"ReplayAll":      only(fixture.ReplayAll(ctx, store.Filter{}, 1, 1)),
-		"Count":          only(fixture.Count(ctx, store.Filter{}, 1)),
+		"Replay":         only(fixture.Replay(ctx, &store.Filter{}, 1, 1)),
+		"Count":          only(fixture.Count(ctx, &store.Filter{}, 1)),
 		"Deliveries":     only(fixture.Deliveries(ctx, 1)),
-		"Clean":          only(fixture.Clean(ctx, fixture.clock.Now())),
+		"Clean":          only(fixture.Clean(ctx, time.Hour)),
+		"KeepTime":       only(fixture.KeepTime(ctx)),
+		"Delete":         only(fixture.Delete(ctx, &store.Filter{}, 1)),
 		"Password":       only(fixture.Password(ctx)),
 		"SetPassword":    fixture.SetPassword(ctx, "x"),
 		"NewSession":     only(fixture.NewSession(ctx)),

@@ -32,6 +32,12 @@ type Filter struct {
 	Show    Show
 	// Text has to be in the head or the body, byte for byte.
 	Text string
+	// TargetID limits what waits or failed to one target, zero means any.
+	TargetID int64
+	// Signed leaves out what has a bad signature.
+	Signed bool
+	// UIDs limits to chosen requests, nil means any.
+	UIDs []string
 }
 
 // Request is a stored webhook without its content.
@@ -93,41 +99,60 @@ func scanRequest(scan func(...any) error) (Request, error) {
 	return request, wrap("request", err)
 }
 
-func (f Filter) conditions() (conditions []string, arguments []any) {
-	if f.InboxID != 0 {
-		conditions = append(conditions, "r.inbox_id = ?")
-		arguments = append(arguments, f.InboxID)
+func (f *Filter) conditions() (conditions []string, arguments []any) {
+	add := func(condition string, values ...any) {
+		conditions = append(conditions, condition)
+		arguments = append(arguments, values...)
 	}
 
-	switch f.Show {
-	case ShowAll:
-	case ShowWaiting:
-		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'waiting')")
-	case ShowFailed:
-		conditions = append(conditions, "r.id IN (SELECT request_id FROM deliveries WHERE state = 'failed' AND current = 1)")
-	case ShowUnsigned:
-		conditions = append(conditions, "r.signature NOT IN ('valid', 'unchecked')")
-	default:
-		conditions = append(conditions, "0")
+	if f.InboxID != 0 {
+		add("r.inbox_id = ?", f.InboxID)
 	}
+
+	if f.UIDs != nil {
+		values := make([]any, 0, len(f.UIDs))
+		for _, uid := range f.UIDs {
+			values = append(values, uid)
+		}
+
+		add("r.uid IN (NULL"+strings.Repeat(", ?", len(f.UIDs))+")", values...)
+	}
+
+	if f.Signed {
+		add("r.signature IN ('valid', 'unchecked')")
+	}
+
+	f.addShow(add)
 
 	if f.Text != "" {
-		conditions = append(conditions,
-			"EXISTS (SELECT 1 FROM contents WHERE request_id = r.id AND (instr(body, ?) > 0 OR instr(head, ?) > 0))")
-		arguments = append(arguments, []byte(f.Text), []byte(f.Text))
+		add("EXISTS (SELECT 1 FROM contents WHERE request_id = r.id AND (instr(body, ?) > 0 OR instr(head, ?) > 0))", []byte(f.Text), []byte(f.Text))
 	}
 
 	return conditions, arguments
 }
 
-func (f Filter) query(columns string, more ...string) (query string, arguments []any) {
+func (f *Filter) addShow(add func(string, ...any)) {
+	switch f.Show {
+	case ShowAll:
+	case ShowWaiting:
+		add("r.id IN (SELECT request_id FROM deliveries WHERE state = 'waiting' AND ? IN (0, target_id))", f.TargetID)
+	case ShowFailed:
+		add("r.id IN (SELECT request_id FROM deliveries WHERE state = 'failed' AND current = 1 AND ? IN (0, target_id))", f.TargetID)
+	case ShowUnsigned:
+		add("r.signature NOT IN ('valid', 'unchecked')")
+	default:
+		add("0")
+	}
+}
+
+func (f *Filter) query(columns string, more ...string) (query string, arguments []any) {
 	conditions, arguments := f.conditions()
 
 	return columns + " WHERE " + strings.Join(append(append([]string{"1"}, conditions...), more...), " AND "), arguments
 }
 
 // List returns the newest requests that fit, older than before when that is not zero.
-func (s *Store) List(ctx context.Context, filter Filter, before int64, limit int) (Page, error) {
+func (s *Store) List(ctx context.Context, filter *Filter, before int64, limit int) (Page, error) {
 	if before == 0 {
 		if err := s.read.QueryRowContext(ctx, "SELECT coalesce(max(id), 0) + 1 FROM requests").Scan(&before); err != nil {
 			return Page{}, wrap("list", err)
@@ -142,7 +167,7 @@ func (s *Store) List(ctx context.Context, filter Filter, before int64, limit int
 }
 
 // search looks at a part at a time, so that it ends in time on any amount of data.
-func (s *Store) search(ctx context.Context, filter Filter, before int64, limit int) (Page, error) {
+func (s *Store) search(ctx context.Context, filter *Filter, before int64, limit int) (Page, error) {
 	var found Page
 
 	started := s.options.Now()
@@ -190,7 +215,7 @@ func (s *Store) timeOf(ctx context.Context, id int64) (time.Time, error) {
 	return fromStamp(at), wrap("search", err)
 }
 
-func (s *Store) between(ctx context.Context, filter Filter, from, before int64, limit int) (Page, error) {
+func (s *Store) between(ctx context.Context, filter *Filter, from, before int64, limit int) (Page, error) {
 	query, arguments := filter.query("SELECT "+requestColumns, "r.id >= ?", "r.id < ?")
 
 	rows, err := s.read.QueryContext(ctx, query+" ORDER BY r.id DESC LIMIT ?", append(arguments, from, before, limit+1)...)

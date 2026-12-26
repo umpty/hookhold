@@ -199,6 +199,8 @@ func (w *Web) routes() http.Handler {
 		"POST /targets/{id}/delete":  w.deleteTarget,
 		"GET /replay":                w.showReplay,
 		"POST /replay":               w.replay,
+		"GET /delete":                w.showDelete,
+		"POST /delete":               w.deleteRequests,
 		"GET /settings":              w.showSettings,
 		"POST /settings/password":    w.changePassword,
 		"POST /logout":               w.logout,

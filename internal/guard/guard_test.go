@@ -50,6 +50,29 @@ func TestTellsNetworksApart(t *testing.T) {
 	}
 }
 
+func TestRefusesThePublicAddressesOfThisMachine(t *testing.T) {
+	t.Parallel()
+
+	own := func() ([]net.Addr, error) {
+		return []net.Addr{
+			&net.IPNet{IP: net.IPv4(9, 9, 9, 9), Mask: net.CIDRMask(24, 32)},
+			&net.IPNet{IP: net.ParseIP("2620:fe::fe"), Mask: net.CIDRMask(64, 128)},
+		}, nil
+	}
+
+	for text, want := range map[string]error{
+		"9.9.9.9": guard.ErrInternal, "::ffff:9.9.9.9": guard.ErrInternal, "64:ff9b::9.9.9.9": guard.ErrInternal, "2620:fe::fe": guard.ErrInternal,
+		"9.9.9.10": nil, "2620:fe::9": nil,
+	} {
+		assert.Is(t, text, guard.CheckOn(netip.MustParseAddr(text), guard.Public, own), want)
+	}
+
+	assert.Is(t, "allowed", guard.CheckOn(netip.MustParseAddr("9.9.9.9"), guard.Internal, own), nil)
+
+	unknown := func() ([]net.Addr, error) { return nil, net.ErrClosed }
+	assert.Is(t, "not known", guard.CheckOn(netip.MustParseAddr("1.1.1.1"), guard.Public, unknown), guard.ErrInternal)
+}
+
 func TestRefusesTheAddressesOfThisMachine(t *testing.T) {
 	t.Parallel()
 

@@ -12,12 +12,17 @@ import (
 	"github.com/umpty/hookhold/internal/store"
 )
 
-const maxURL = 2000
+const (
+	maxURL = 2000
+	// unchanged stands for the password in an address that is not shown.
+	unchanged = "********"
+)
 
 var (
 	errTarget   = errors.New("needs an address such as https://app.example.com/webhooks")
 	errInternal = errors.New("this address is in an internal network")
 	errNever    = errors.New("this address is never allowed")
+	errPassword = errors.New("the password has to be typed again for another address")
 )
 
 type targetForm struct {
@@ -40,6 +45,7 @@ func (w *Web) showTargetForm(writer http.ResponseWriter, request *http.Request, 
 	}
 
 	form.Inbox = inbox
+	form.Target.URL = withoutPassword(form.Target.URL)
 
 	title := "New target"
 	if form.Target.ID != 0 {
@@ -96,7 +102,7 @@ func readTarget(request *http.Request, form *targetForm) error {
 		return nil
 	}
 
-	form.Target.URL = strings.TrimSpace(request.PostFormValue("url"))
+	form.Target.URL = withPassword(strings.TrimSpace(request.PostFormValue("url")), form.Target.URL)
 	form.Target.Internal = ticked("internal")
 	form.Target.PassPath = ticked("path")
 
@@ -112,6 +118,10 @@ func checkTarget(target *store.Target) error {
 	address, err := url.Parse(target.URL)
 	if err != nil || !isTarget(address) || len(target.URL) > maxURL {
 		return errTarget
+	}
+
+	if password, _ := address.User.Password(); password == unchanged {
+		return errPassword
 	}
 
 	reach := guard.Public
@@ -272,6 +282,47 @@ func (w *Web) deleteTarget(writer http.ResponseWriter, request *http.Request) er
 	}
 
 	return redirect(writer, request, inboxPath(state.InboxID)+"#targets")
+}
+
+func withoutPassword(address string) string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.User == nil {
+		return address
+	}
+
+	if _, found := parsed.User.Password(); !found {
+		return address
+	}
+
+	parsed.User = url.UserPassword(parsed.User.Username(), unchanged)
+
+	return parsed.String()
+}
+
+// withPassword puts the stored password back when the owner left it alone. For another host it has to be typed again,
+// because the stored one would go there.
+func withPassword(address, stored string) string {
+	parsed, err := url.Parse(address)
+	if err != nil || parsed.User == nil {
+		return address
+	}
+
+	known, err := url.Parse(stored)
+	if err != nil {
+		return address
+	}
+
+	password, _ := parsed.User.Password()
+	previous, found := known.User.Password()
+	same := parsed.Scheme == known.Scheme && parsed.Host == known.Host && parsed.User.Username() == known.User.Username()
+
+	if password != unchanged || !found || !same {
+		return address
+	}
+
+	parsed.User = url.UserPassword(known.User.Username(), previous)
+
+	return parsed.String()
 }
 
 // hostOf shows where a target is without what may be secret in its address.
