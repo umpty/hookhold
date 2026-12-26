@@ -36,6 +36,8 @@ type Filter struct {
 	TargetID int64
 	// Signed leaves out what has a bad signature.
 	Signed bool
+	// UIDs limits to chosen requests, nil means any.
+	UIDs []string
 }
 
 // Request is a stored webhook without its content.
@@ -115,6 +117,14 @@ func (f Filter) conditions() (conditions []string, arguments []any) {
 		conditions = append(conditions, "r.signature NOT IN ('valid', 'unchecked')")
 	default:
 		conditions = append(conditions, "0")
+	}
+
+	if f.UIDs != nil {
+		conditions = append(conditions, "r.uid IN (NULL"+strings.Repeat(", ?", len(f.UIDs))+")")
+
+		for _, uid := range f.UIDs {
+			arguments = append(arguments, uid)
+		}
 	}
 
 	if f.Signed {

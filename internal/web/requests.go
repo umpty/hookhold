@@ -37,6 +37,8 @@ type listPage struct {
 	Shows []choice
 	// Targets are where the requests can be sent again. They are only known when one inbox is chosen.
 	Targets []store.TargetState
+	// Preferred is the target that is offered first.
+	Preferred int64
 }
 
 type choice struct {
@@ -113,6 +115,8 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 		return err //nolint:wrapcheck // the storage says what it was doing
 	}
 
+	content.Preferred = preferred(content.Targets, filter.Show)
+
 	if list.Before != 0 {
 		older := queryOf(filter)
 		older.Set("before", strconv.FormatInt(list.Before, 10))
@@ -120,6 +124,17 @@ func (w *Web) showRequests(writer http.ResponseWriter, request *http.Request) er
 	}
 
 	return w.show(writer, requestsPage, page{Title: "Requests", Section: requestsPage, Data: content})
+}
+
+// preferred finds the target where the shown requests failed or wait.
+func preferred(targets []store.TargetState, show store.Show) int64 {
+	for index := range targets {
+		if show == store.ShowFailed && targets[index].Failed > 0 || show == store.ShowWaiting && targets[index].Waiting > 0 {
+			return targets[index].ID
+		}
+	}
+
+	return 0
 }
 
 type requestPage struct {

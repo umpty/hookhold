@@ -182,28 +182,9 @@ func (s *Store) SkipWaiting(ctx context.Context, targetID int64) error {
 	return wrap("skip", err)
 }
 
-// Replay sends requests to a target again, in the order in which they arrived, and tells how many.
-// One that still waits for this target is made due instead of being sent twice.
-func (s *Store) Replay(ctx context.Context, uids []string, targetID int64) (int, error) {
-	ids := make([]int64, 0, len(uids))
-
-	for _, uid := range uids {
-		var id int64
-
-		err := s.read.QueryRowContext(ctx, `SELECT r.id FROM requests r JOIN targets t ON t.inbox_id = r.inbox_id
-			WHERE r.uid = ? AND t.id = ? AND t.deleted = 0`, uid, targetID).Scan(&id)
-		if err != nil {
-			return 0, wrap("replay", err)
-		}
-
-		ids = append(ids, id)
-	}
-
-	return s.requeue(ctx, ids, targetID)
-}
-
-// ReplayAll sends everything that the filter finds up to a number to a target again, and tells how many.
-func (s *Store) ReplayAll(ctx context.Context, filter Filter, newest, targetID int64) (int, error) {
+// Replay sends everything that the filter finds up to a number to a target again, in the order in which it arrived,
+// and tells how many. One that still waits for this target is made due instead of being sent twice.
+func (s *Store) Replay(ctx context.Context, filter Filter, newest, targetID int64) (int, error) {
 	target, err := s.Target(ctx, targetID)
 	if err != nil {
 		return 0, err

@@ -43,26 +43,8 @@ func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) 
 	return Cleaned{Undelivered: undelivered, More: true}, nil
 }
 
-// Delete removes requests that the owner chose, and tells how many.
-func (s *Store) Delete(ctx context.Context, uids []string) (int, error) {
-	ids := make([]int64, 0, len(uids))
-
-	for _, uid := range uids {
-		request, err := s.Request(ctx, uid)
-		if err != nil {
-			return 0, err
-		}
-
-		ids = append(ids, request.ID)
-	}
-
-	defer s.Changed.Raise()
-
-	return len(ids), s.transaction(ctx, func(transaction *sql.Tx) error { return deleteRequests(ctx, transaction, ids) })
-}
-
-// DeleteAll removes every request that the filter finds up to a number, and tells how many.
-func (s *Store) DeleteAll(ctx context.Context, filter Filter, newest int64) (int, error) {
+// Delete removes every request that the filter finds up to a number, and tells how many.
+func (s *Store) Delete(ctx context.Context, filter Filter, newest int64) (int, error) {
 	defer s.Changed.Raise()
 
 	for total := 0; ; {

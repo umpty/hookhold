@@ -38,7 +38,7 @@ const (
 	Full       = "storage full"
 	Incomplete = "cut off"
 	Broken     = "not stored"
-	Unsigned   = "bad signature"
+	Unsigned   = "too many bad signatures"
 )
 
 var errMemory = errors.New("too many bodies at once")

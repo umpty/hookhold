@@ -1,11 +1,21 @@
 {{define "content"}}
       <h1>{{plain .Title}}</h1>
       <p>{{.Data.Text}}</p>
-      <form class="actions" method="post" action="{{.Data.Path}}">
+      {{- range .Data.Notes}}
+      <p>{{.}}</p>
+      {{- end}}
+      <form class="form" method="post" action="{{.Data.Path}}">
         {{- range .Data.Fields}}
         <input type="hidden" name="{{.Name}}" value="{{.Value}}">
         {{- end}}
-        <button class="button{{if eq .Data.Do "Replay"}} primary{{else}} danger{{end}}">{{.Data.Do}}</button>
-        <a class="button" href="{{.Data.Back}}">Cancel</a>
+        {{- with .Data.Tick}}{{if .Name}}
+        <div class="check"><input id="{{.Name}}" name="{{.Name}}" type="checkbox" value="yes"><label for="{{.Name}}">{{.Value}}</label></div>
+        {{- end}}{{end}}
+        <div class="actions">
+          {{- if not .Data.Idle}}
+          <button class="button{{if eq .Data.Do "Replay"}} primary{{else}} danger{{end}}">{{.Data.Do}}</button>
+          {{- end}}
+          <a class="button" href="{{.Data.Back}}">Cancel</a>
+        </div>
       </form>
 {{end}}
