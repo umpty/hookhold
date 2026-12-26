@@ -106,6 +106,16 @@ for (const [name, path] of [
   await setup.click("button.primary");
 }
 problems.splice(0, problems.length, ...problems.filter((text) => !text.includes("status of 422")));
+await setup.goto(`${base}/inboxes/1/targets`);
+await setup.fill("#name", "Laptop");
+await setup.selectOption("#kind", "connection");
+expect("a connection needs no address", !(await setup.locator("#url").isVisible()));
+await setup.click("button.primary");
+await setup.click("#token button:not([data-copy])");
+await look(setup, "token");
+await setup.goto(`${base}/targets/3/delete`);
+await look(setup, "confirm");
+await setup.click("button.danger");
 await setup.goto(`${base}/?inbox=1`);
 await look(setup, "empty");
 
