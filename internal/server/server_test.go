@@ -189,7 +189,7 @@ func TestSlowStrangersDoNotStopWebhooks(t *testing.T) {
 }
 
 type known struct {
-	host, cookie, token string
+	host, cookie, token, inbox string
 }
 
 // small starts a server with so few places that a few strangers fill them.
@@ -211,7 +211,7 @@ func small(t *testing.T) *known {
 	settings.Connections = 16
 	log, _ := runWith(t, settings)
 
-	return &known{host: strings.TrimPrefix(log.addresses(t, 1)[0], "http://"), cookie: "hookhold=" + session, token: token}
+	return &known{host: strings.TrimPrefix(log.addresses(t, 1)[0], "http://"), cookie: "hookhold=" + session, token: token, inbox: "/in/" + inbox.Key}
 }
 
 // open sends the start of a request and leaves the connection open.
@@ -272,12 +272,14 @@ func TestAnUnknownTokenIsRefusedBeforeTheBody(t *testing.T) {
 	assert.True(t, "at once", time.Since(started) < 8*time.Second)
 }
 
-func TestStrangersDoNotPushTheOwnerOut(t *testing.T) {
+func TestStrangersDoNotPushOthersOut(t *testing.T) {
 	t.Parallel()
 
 	known := small(t)
 	live := known.open(t, "GET /live", "Cookie: "+known.cookie, "")
 	assert.Must(live.Read(make([]byte, 1<<10)))(t)
+
+	webhook := known.open(t, "POST "+known.inbox, "Content-Length: 2", "a")
 
 	for range 3 {
 		for range 20 {
@@ -291,6 +293,9 @@ func TestStrangersDoNotPushTheOwnerOut(t *testing.T) {
 
 	_, err := io.Copy(io.Discard, live)
 	assert.Is(t, "the page is still connected", err, os.ErrDeadlineExceeded)
+
+	assert.Must(io.WriteString(webhook, "b"))(t)
+	assert.Equal(t, "the webhook", status(t, webhook), http.StatusOK)
 }
 
 func TestPagesHaveToBeAskedForInTime(t *testing.T) {
