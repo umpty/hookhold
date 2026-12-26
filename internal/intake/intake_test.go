@@ -113,7 +113,7 @@ type fixture struct {
 	stop    func() map[string]int64
 }
 
-func start(t *testing.T, scheme signature.Scheme, limits intake.Limits) *fixture {
+func start(t *testing.T, scheme signature.Scheme, limits *intake.Limits) *fixture {
 	t.Helper()
 
 	memory := &memory{
@@ -148,7 +148,7 @@ func start(t *testing.T, scheme signature.Scheme, limits intake.Limits) *fixture
 	return &fixture{memory: memory, address: inner.Addr().String(), stop: stop}
 }
 
-func usual() intake.Limits { return intake.Limits{Body: 1000, Rate: 1000, Share: room(100, 1<<20)} }
+func usual() *intake.Limits { return &intake.Limits{Body: 1000, Rate: 1000, Share: room(100, 1<<20)} }
 
 // room gives one inbox a half.
 func room(places int, memory int64) share.Limits {
@@ -371,7 +371,7 @@ func (f *fixture) sendAll(t *testing.T, data []byte) []byte {
 func TestLimitsTheRate(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
+	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
 	got := map[int]int{}
 
 	for range 15 {
@@ -391,7 +391,7 @@ func TestLimitsTheRate(t *testing.T) {
 func TestLimitsTheMemory(t *testing.T) {
 	t.Parallel()
 
-	fixture := start(t, signature.Scheme{}, intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(100, 2<<20)})
+	fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(100, 2<<20)})
 	fixture.hold, fixture.entered = make(chan struct{}), make(chan struct{}, 9)
 
 	body := strings.Repeat("x", 700<<10)
@@ -443,7 +443,7 @@ func TestOneInboxDoesNotTakeTheRoomOfAnother(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			fixture := start(t, signature.Scheme{}, intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)})
+			fixture := start(t, signature.Scheme{}, &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)})
 			slow := make([]net.Conn, 0, 12)
 			for range 12 {
 				slow = append(slow, fixture.unfinished(t, "/in/key", test.size))
@@ -466,7 +466,7 @@ func TestOneInboxDoesNotTakeTheRoomOfAnother(t *testing.T) {
 func TestSlowBodiesGoWhenOthersNeedTheRoom(t *testing.T) {
 	t.Parallel()
 
-	limits := intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)}
+	limits := &intake.Limits{Body: 1 << 20, Rate: 1000, Share: room(12, 1<<20)}
 	limits.Share.Grace = 100 * time.Millisecond
 
 	fixture := start(t, signature.Scheme{}, limits)
@@ -511,7 +511,7 @@ func TestJunkDoesNotSpendTheRateOfTheSender(t *testing.T) {
 
 	const secret = "It's a Secret to Everybody"
 
-	fixture := start(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{secret}}, intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
+	fixture := start(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{secret}}, &intake.Limits{Body: 1000, Rate: 1, Share: room(100, 1<<20)})
 	mac := hmac.New(sha256.New, []byte(secret))
 	assert.Must(io.WriteString(mac, "x"))(t)
 

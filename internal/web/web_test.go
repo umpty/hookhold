@@ -243,7 +243,7 @@ func TestStrangersDoNotSpendTheTriesOfOthers(t *testing.T) {
 
 	site := signedIn(t)
 	guess := func(from string) int {
-		request := site.request(t, http.MethodPost, "/login", url.Values{passwordName: {"wrong"}})
+		request := site.request(t, http.MethodPost, "/login", url.Values{passwordName: {from}})
 		request.Header.Set("X-Forwarded-For", from)
 
 		return site.do(t, request).status
@@ -256,7 +256,7 @@ func TestStrangersDoNotSpendTheTriesOfOthers(t *testing.T) {
 			limited++
 		}
 
-		site.post(t, "/login", passwordName, "wrong")
+		site.post(t, "/login", passwordName, code)
 	}
 
 	assert.Equal(t, "one network of addresses is one visitor", limited, 2)

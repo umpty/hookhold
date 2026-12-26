@@ -94,7 +94,7 @@ func (s *Server) run(ctx context.Context) error {
 		return err
 	}
 
-	s.intake = intake.New(s.store, intake.Limits{Body: s.settings.MaxBody, Rate: s.settings.Rate, Share: s.bodies()}, s.log, s.now)
+	s.intake = intake.New(s.store, &intake.Limits{Body: s.settings.MaxBody, Rate: s.settings.Rate, Share: s.bodies()}, s.log, s.now)
 
 	s.hub = link.NewHub(s.store, s.log, s.now)
 

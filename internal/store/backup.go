@@ -32,8 +32,8 @@ func (s *Store) Backup(ctx context.Context, path string) error {
 // StreamBackup writes a complete copy to a writer. The copy is made next to the data first, because it has to be
 // complete before it is of use, and it is gone at the end, whatever happens to the writer.
 func (s *Store) StreamBackup(ctx context.Context, writer io.Writer) (err error) {
-	if err := s.removeLeftovers(ctx); err != nil {
-		return err
+	if failure := s.removeLeftovers(ctx); failure != nil {
+		return failure
 	}
 
 	// Several backups at once share this lock. It keeps others from taking the copy for one that was left behind.
@@ -50,8 +50,8 @@ func (s *Store) StreamBackup(ctx context.Context, writer io.Writer) (err error) 
 
 	defer func() { err = errors.Join(err, removeFile(path)) }()
 
-	if err := s.copyTo(ctx, path); err != nil {
-		return err
+	if failure := s.copyTo(ctx, path); failure != nil {
+		return failure
 	}
 
 	return send(ctx, path, writer)
@@ -67,8 +67,8 @@ func send(ctx context.Context, path string, writer io.Writer) error {
 	sent := make(chan error, 1)
 
 	go func() {
-		_, err := io.Copy(writer, file)
-		sent <- err
+		_, failure := io.Copy(writer, file)
+		sent <- failure
 	}()
 
 	select {

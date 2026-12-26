@@ -89,7 +89,7 @@ func (s *Store) planAgain(ctx context.Context, back time.Duration) error {
 
 	now := stamp(s.options.Now())
 
-	result, err := s.write.ExecContext(ctx, `UPDATE deliveries SET next_at = iif(next_at + ?1 > ?2, ?3, max(next_at + ?1, 0))
+	result, err := s.write.ExecContext(ctx, `UPDATE deliveries SET next_at = CASE WHEN next_at + ?1 > ?2 THEN ?3 ELSE max(next_at + ?1, 0) END
 		WHERE state = 'waiting' AND target_id IN (SELECT id FROM targets) AND next_at > ?4`,
 		back.Milliseconds(), now+longestWait.Milliseconds(), now, plannedAfter(back, now))
 	if err != nil {

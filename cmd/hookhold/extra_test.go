@@ -94,9 +94,7 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 	const last = "space again"
 
 	got := deliver(t, running.address+strings.TrimPrefix(address, before), signed(last), last)
-	if got.status != http.StatusOK {
-		t.Fatalf("with space again: %d", got.status)
-	}
+	expect(t, "answer with space again", got.body, "ok")
 
 	confirmed[got.uid] = last
 	intact(t, running, owner, confirmed)

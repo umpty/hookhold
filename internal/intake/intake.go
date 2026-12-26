@@ -43,6 +43,8 @@ const (
 	Unsigned   = "too many bad signatures"
 )
 
+var errRate = errors.New("too many webhooks per second")
+
 // Limits say how much is accepted.
 type Limits struct {
 	// Body is the largest body in bytes.
@@ -87,9 +89,9 @@ type refusal struct {
 }
 
 // New makes an intake.
-func New(storage Store, limits Limits, log *slog.Logger, now func() time.Time) *Intake {
+func New(storage Store, limits *Limits, log *slog.Logger, now func() time.Time) *Intake {
 	return &Intake{
-		store: storage, limits: limits, log: log, now: now, room: share.New(limits.Share),
+		store: storage, limits: *limits, log: log, now: now, room: share.New(limits.Share),
 		doors: map[int64]*door{}, refused: map[refusal]int64{},
 	}
 }
@@ -159,15 +161,6 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	door := i.door(inbox.ID)
-
-	// Without a provider everybody is a stranger, and nothing about the body would change that.
-	if inbox.Scheme.Provider == signature.None && !door.accepted.AllowN(i.now(), 1) {
-		i.refuse(writer, request, &inbox, TooFast)
-
-		return
-	}
-
 	head := wire.Head(request.Context())
 	if head == nil {
 		i.log.Error("the head of a request was lost", "inbox", inbox.ID)
@@ -194,7 +187,7 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	i.keep(writer, request, &inbox, door, &store.Arrival{
+	i.keep(writer, request, &inbox, i.door(inbox.ID), &store.Arrival{
 		InboxID: inbox.ID, ReceivedAt: i.now(), Sender: sender(request.RemoteAddr), Method: request.Method, Path: path, Head: head, Body: body,
 	})
 }
@@ -236,32 +229,33 @@ func (d *door) check(inbox *store.Inbox, request *http.Request, arrival *store.A
 	}
 }
 
-func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *store.Inbox, door *door, arrival *store.Arrival) {
-	door.check(inbox, request, arrival)
-
+// add stores a webhook when its door is still open. Who signs well and who does not never wait for each other.
+func (i *Intake) add(door *door, arrival *store.Arrival) (string, error) {
 	switch arrival.Signature {
-	case signature.Unchecked:
-	case signature.Valid:
+	case signature.Valid, signature.Unchecked:
 		if !door.accepted.AllowN(i.now(), 1) {
-			i.refuse(writer, request, inbox, TooFast)
-
-			return
+			return "", errRate
 		}
 	case signature.Missing, signature.Wrong, signature.Expired:
 		if !door.bad.AllowN(i.now(), 1) {
-			i.count(refusal{inbox.ID, Unsigned}, 1)
-			i.confirm(writer, inbox, arrival)
-
-			return
+			return "", store.ErrUnsigned
 		}
 	}
 
-	uid, err := i.store.Add(arrival)
+	return i.store.Add(arrival) //nolint:wrapcheck // keep tells the errors apart
+}
+
+func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *store.Inbox, door *door, arrival *store.Arrival) {
+	door.check(inbox, request, arrival)
+
+	uid, err := i.add(door, arrival)
 
 	switch {
 	case errors.Is(err, store.ErrUnsigned):
 		i.count(refusal{inbox.ID, Unsigned}, 1)
 		i.confirm(writer, inbox, arrival)
+	case errors.Is(err, errRate):
+		i.refuse(writer, request, inbox, TooFast)
 	case errors.Is(err, store.ErrPart):
 		i.refuse(writer, request, inbox, Part)
 	case errors.Is(err, store.ErrFull):

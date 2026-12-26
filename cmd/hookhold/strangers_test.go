@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,7 +31,7 @@ const shared = "example-secret"
 
 func signed(body string) string {
 	mac := hmac.New(sha256.New, []byte(shared))
-	_, _ = io.WriteString(mac, body)
+	mac.Write([]byte(body))
 
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
@@ -184,7 +185,7 @@ func TestJunkDoesNotStopSignedWebhooks(t *testing.T) {
 	owner := settle(t, running, data)
 	address := inbox(t, running, owner, "Signed")
 
-	ctx, stop := context.WithCancel(t.Context())
+	done := make(chan struct{})
 
 	var (
 		junk  sync.WaitGroup
@@ -194,7 +195,13 @@ func TestJunkDoesNotStopSignedWebhooks(t *testing.T) {
 
 	for range 4 {
 		junk.Go(func() {
-			for ctx.Err() == nil {
+			for {
+				select {
+				case <-done:
+					return
+				default:
+				}
+
 				post(t, address, "sha256=00", "x")
 				mutex.Lock()
 				sent++
@@ -215,17 +222,17 @@ func TestJunkDoesNotStopSignedWebhooks(t *testing.T) {
 		statuses = append(statuses, post(t, address, signed("x"), "x"))
 	}
 
-	stop()
+	close(done)
 	junk.Wait()
 	allTaken(t, "signed ones", statuses)
 	running.stop(t)
 }
 
-// flood opens so many connections a second, and each sends a head and one byte. It ends with the context.
+// flood opens so many connections a second, and each sends a head and one byte. It goes on until it is stopped.
 func flood(t *testing.T, running *server, path, more string, perSecond int) (stop func()) {
 	t.Helper()
 
-	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
 
 	var (
 		work  sync.WaitGroup
@@ -240,7 +247,7 @@ func flood(t *testing.T, running *server, path, more string, perSecond int) (sto
 		for {
 			select {
 			case <-ticker.C:
-			case <-ctx.Done():
+			case <-done:
 				return
 			}
 
@@ -256,7 +263,7 @@ func flood(t *testing.T, running *server, path, more string, perSecond int) (sto
 	})
 
 	return func() {
-		cancel()
+		close(done)
 		work.Wait()
 		hangUp(t, conns)
 	}
@@ -298,7 +305,7 @@ func TestStrangersDoNotStopAProgramThatListens(t *testing.T) {
 	times := make([]time.Duration, 0, 20)
 
 	for number := range cap(times) {
-		body := fmt.Sprint(number)
+		body := strconv.Itoa(number)
 		started := time.Now()
 
 		if status := post(t, running.address+owner.path, "", body); status != http.StatusOK {

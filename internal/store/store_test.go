@@ -975,7 +975,7 @@ func TestKnowsWhatTheInboxesHold(t *testing.T) {
 	fixture := open(t)
 	other := assert.Must(fixture.CreateInbox(t.Context(), "Other", signature.Scheme{}))(t)
 
-	var uids []string
+	uids := make([]string, 0, 30)
 
 	for _, result := range []signature.Result{signature.Valid, signature.Wrong, signature.Missing, signature.Unchecked, signature.Expired} {
 		for _, inbox := range []int64{fixture.inbox.ID, other.ID} {
@@ -1079,7 +1079,7 @@ func TestPlansAgainWhatIsImpossiblyFarAway(t *testing.T) {
 	fixture.finish(t, due[0], store.Waiting, time.Hour)
 	fixture.clock.Set(-10 * 365 * 24 * time.Hour)
 
-	assert.OK(t, fixture.Store.Close())
+	assert.OK(t, fixture.Close())
 	fixture.Store = openAt(t, store.Options{Directory: fixture.directory, Now: fixture.clock.Now, Passed: fixture.clock.Passed})
 
 	assert.Equal(t, "the late one is due", fixture.due(t, &target), due[:1])
@@ -1552,9 +1552,9 @@ func TestOpensEveryFormat(t *testing.T) {
 func held(t *testing.T, opened *store.Store) {
 	t.Helper()
 
-	noted, real, err := opened.Held(t.Context())
+	noted, found, err := opened.Held(t.Context())
 	assert.OK(t, err)
-	assert.Equal(t, "what the inboxes hold", noted, real)
+	assert.Equal(t, "what the inboxes hold", noted, found)
 }
 
 func writeFormat(t *testing.T, path string) {

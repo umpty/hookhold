@@ -277,13 +277,18 @@ func (f *Forwarder) part(inbox int64) *semaphore.Weighted {
 func (f *Forwarder) deliver(ctx context.Context, target *store.Target, pending store.Pending) {
 	weight := min(pending.Size, inboxMemory)
 
-	for _, memory := range []*semaphore.Weighted{f.part(target.InboxID), f.memory} {
-		if err := memory.Acquire(ctx, weight); err != nil {
-			return
-		}
-
-		defer memory.Release(weight) //nolint:revive // there are two of them, and both are needed until the end
+	part := f.part(target.InboxID)
+	if err := part.Acquire(ctx, weight); err != nil {
+		return
 	}
+
+	defer part.Release(weight)
+
+	if err := f.memory.Acquire(ctx, weight); err != nil {
+		return
+	}
+
+	defer f.memory.Release(weight)
 
 	delivery, err := f.store.Delivery(ctx, pending.ID)
 	if err != nil {

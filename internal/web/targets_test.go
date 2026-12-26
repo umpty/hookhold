@@ -256,7 +256,7 @@ func TestReplaysWhatTheCorrectedSecretAccepts(t *testing.T) {
 	t.Parallel()
 
 	site := signedIn(t)
-	inbox := site.inbox(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{"wrong"}})
+	inbox := site.inbox(t, signature.Scheme{Provider: signature.GitHub, Secrets: []string{"another"}})
 	assert.Must(site.CreateTarget(t.Context(), &store.Target{InboxID: inbox.ID, Name: "App", Kind: store.Connection}))(t)
 
 	const digest = "757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17"
