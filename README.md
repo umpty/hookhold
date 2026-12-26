@@ -97,7 +97,7 @@ location / {
 }
 ```
 
-The line with `X-Forwarded-For` matters: hookhold counts wrong passwords for each visitor, and takes the last address there when the connection comes from this machine or a private network. Without the line a visitor could write any address there. nginx refuses bodies over 1 MB unless `client_max_body_size` says otherwise.
+The line with `X-Forwarded-For` matters: hookhold counts wrong passwords for each visitor, and takes the last address there when the connection comes from this machine or a private network. Without the line a visitor could write any address there. nginx refuses bodies over 1 MB unless `client_max_body_size` says otherwise. When the public address has a port, write `$host:$server_port`.
 
 The pages are behind the password at the same address. With `--admin-listen` they get a port of their own, and the public one serves nothing but webhooks.
 
