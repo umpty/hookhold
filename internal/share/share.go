@@ -100,8 +100,8 @@ func (b *Body) Read(reader io.Reader, expected, limit int64, held func()) ([]byt
 	content, err := b.fill(reader, make([]byte, 0, min(expected, b.room.limits.Small)+1))
 	if err == nil {
 		// There is more than fits into the small buffer.
-		if err = b.wait(expected + 1); err != nil {
-			return nil, err
+		if failure := b.wait(expected + 1); failure != nil {
+			return nil, failure
 		}
 
 		held()

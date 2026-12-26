@@ -44,6 +44,9 @@ const (
 	smallBody  = 16 << 10
 	leastBody  = 128 << 10
 	leastRest  = 32 << 20
+	inAll      = 4
+	inInbox    = 3
+	forVisitor = 2
 	// strangerBytes is more than the form to sign in needs.
 	strangerBytes = 8 << 10
 )
@@ -116,7 +119,7 @@ func (s *Server) bodies() share.Limits {
 	largest := max(leastRest, s.settings.MaxBody+smallBody)
 
 	return share.Limits{
-		Small: smallBody, Least: leastBody, Memory: 4 * largest, Each: 3 * largest, Visitor: 2 * largest,
+		Small: smallBody, Least: leastBody, Memory: largest * inAll, Each: largest * inInbox, Visitor: largest * forVisitor,
 		Time: bodyTime, Wait: waitTime, Start: pageTime, Speed: bodySpeed, Pause: time.Second,
 	}
 }

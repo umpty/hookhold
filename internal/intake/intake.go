@@ -190,8 +190,10 @@ func (i *Intake) read(writer http.ResponseWriter, request *http.Request, place *
 		return nil, &http.MaxBytesError{Limit: i.limits.Body}
 	}
 
+	ctx := request.Context()
+
 	return place.Read( //nolint:wrapcheck // reasonOf looks into it
-		http.MaxBytesReader(writer, request.Body, i.limits.Body), request.ContentLength, i.limits.Body, func() { wire.Claim(request.Context()) },
+		http.MaxBytesReader(writer, request.Body, i.limits.Body), request.ContentLength, i.limits.Body, func() { wire.Claim(ctx) },
 	)
 }
 

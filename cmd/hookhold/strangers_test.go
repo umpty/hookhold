@@ -135,7 +135,7 @@ func allTaken(t *testing.T, what string, statuses []int) {
 	t.Helper()
 
 	counts := counted(statuses)
-	t.Logf("%s: %v", what, counts)
+	t.Logf("%s: %d of %d got 200", what, counts[http.StatusOK], len(statuses))
 
 	if counts[http.StatusOK] != len(statuses) {
 		t.Errorf("%s: %v, want only 200", what, counts)
@@ -409,34 +409,14 @@ func (s storm) rage(t *testing.T, running *server, path string) (stop func() (op
 			return
 		}
 
-		// Without this the machine would run out of ports. It fails when the server closed the connection already.
-		if own, ok := conn.(*net.TCPConn); ok && own.SetLinger(0) != nil {
-			shut(t, conn)
-
-			return
-		}
-
-		over := make(chan struct{})
-
-		go func() {
-			select {
-			case <-done:
-			case <-over:
-			}
-
-			shut(t, conn)
-		}()
-
-		start := make([]byte, len("HTTP/1.1 200"))
-		_, err := io.ReadFull(conn, start)
-		close(over)
+		status := outcome(t, conn, done)
 
 		mutex.Lock()
 		defer mutex.Unlock()
 
 		opened++
 
-		if err == nil && strings.HasSuffix(string(start), "200") {
+		if status == "200" {
 			taken++
 		}
 	}
@@ -464,6 +444,35 @@ func (s storm) rage(t *testing.T, running *server, path string) (stop func() (op
 
 		return opened, taken
 	}
+}
+
+// outcome waits for an answer, for the end of the connection or for the end of the test, and closes the connection.
+func outcome(t *testing.T, conn net.Conn, done <-chan struct{}) (status string) {
+	t.Helper()
+
+	over := make(chan struct{})
+	defer close(over)
+
+	go func() {
+		select {
+		case <-done:
+		case <-over:
+		}
+
+		shut(t, conn)
+	}()
+
+	// Without this the machine would run out of ports. It fails when the server closed the connection already.
+	if own, ok := conn.(*net.TCPConn); ok && own.SetLinger(0) != nil {
+		return ""
+	}
+
+	start := make([]byte, len("HTTP/1.1 200"))
+	if _, err := io.ReadFull(conn, start); err != nil {
+		return ""
+	}
+
+	return string(start[len("HTTP/1.1 "):])
 }
 
 // Whoever knows the address of an inbox opens connections to it that never finish, next to a sender who signs.
@@ -506,8 +515,8 @@ func TestStalledConnectionsDoNotStopSignedWebhooks(t *testing.T) {
 			}
 
 			opened, taken := stop()
-			t.Logf("stalled ones: %d of %d got 200", taken, opened)
-			allTaken(t, "signed ones", statuses)
+			t.Logf("%s, stalled ones: %d of %d got 200", test.name, taken, opened)
+			allTaken(t, test.name+", signed ones", statuses)
 			running.stop(t)
 		})
 	}
@@ -599,7 +608,7 @@ func TestStalledBodiesDoNotStopLargeOnes(t *testing.T) {
 		from                   string
 		count, size, perSecond int
 	}{
-		{"slow ones", provider, 4, 8 << 20, 1 << 20},
+		{"4 slow ones", provider, 4, 8 << 20, 1 << 20},
 		{"a slow one from the same address", stranger, 1, 8 << 20, 1 << 20},
 		{"50 in parallel", provider, 50, 2 << 20, 4 << 20},
 	} {
@@ -620,7 +629,7 @@ func TestStalledBodiesDoNotStopLargeOnes(t *testing.T) {
 			body := strings.Repeat("x", test.size)
 			signature := signed(body)
 
-			allTaken(t, test.name, together(test.count, func() int {
+			allTaken(t, test.name+", signed ones next to stalled bodies", together(test.count, func() int {
 				return deliverFrom(t, address, signature, test.from, slow{strings.NewReader(body), test.perSecond}, test.size).status
 			}))
 			stop()
