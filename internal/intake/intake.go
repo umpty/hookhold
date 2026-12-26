@@ -14,6 +14,7 @@ import (
 
 	"golang.org/x/time/rate"
 
+	"github.com/umpty/hookhold/internal/share"
 	"github.com/umpty/hookhold/internal/signature"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/wire"
@@ -23,35 +24,33 @@ import (
 const Prefix = "/in/"
 
 const (
-	bodyTime    = 60 * time.Second
-	flushTime   = 5 * time.Second
-	restTime    = time.Second
-	burstOf     = 10
-	firstBuffer = 64 << 10
-	growth      = 2
-	retryAfter  = "30"
+	flushTime  = 5 * time.Second
+	restTime   = time.Second
+	burstOf    = 10
+	checks     = 2
+	retryAfter = "30"
 )
 
 // The reasons to refuse a webhook, as the pages show them.
 const (
 	TooLarge   = "too large"
 	TooMany    = "too many at once"
+	TooFast    = "too many per second"
 	Full       = "storage full"
+	Part       = "part of the storage full"
 	Incomplete = "cut off"
 	Broken     = "not stored"
 	Unsigned   = "too many bad signatures"
 )
 
-var errMemory = errors.New("too many bodies at once")
-
 // Limits say how much is accepted.
 type Limits struct {
 	// Body is the largest body in bytes.
 	Body int64
-	// Rate is how many webhooks per second an inbox takes in the long run.
+	// Rate is how many webhooks per second an inbox takes in the long run, and how many with a bad signature on top.
 	Rate int
-	// Memory is how many bytes of bodies are held at once, over all inboxes.
-	Memory int64
+	// Share divides the memory and the places among the inboxes.
+	Share share.Limits
 }
 
 // Store is what the intake needs of the storage.
@@ -68,10 +67,18 @@ type Intake struct {
 	log    *slog.Logger
 	now    func() time.Time
 
+	room    *share.Room
 	mutex   sync.Mutex
-	buckets map[int64]*rate.Limiter
+	doors   map[int64]*door
 	refused map[refusal]int64
-	held    int64
+}
+
+// door is what one inbox may use. What strangers use is counted apart, so that they take nothing from a verified sender.
+type door struct {
+	accepted *rate.Limiter
+	bad      *rate.Limiter
+	// checking has a place for every signature that is checked at once.
+	checking chan struct{}
 }
 
 type refusal struct {
@@ -82,8 +89,8 @@ type refusal struct {
 // New makes an intake.
 func New(storage Store, limits Limits, log *slog.Logger, now func() time.Time) *Intake {
 	return &Intake{
-		store: storage, limits: limits, log: log, now: now,
-		buckets: map[int64]*rate.Limiter{}, refused: map[refusal]int64{},
+		store: storage, limits: limits, log: log, now: now, room: share.New(limits.Share),
+		doors: map[int64]*door{}, refused: map[refusal]int64{},
 	}
 }
 
@@ -152,60 +159,126 @@ func (i *Intake) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 		return
 	}
 
-	if !i.allow(inbox.ID) {
-		i.refuse(writer, &inbox, TooMany, http.StatusTooManyRequests)
+	door := i.door(inbox.ID)
+
+	// Without a provider everybody is a stranger, and nothing about the body would change that.
+	if inbox.Scheme.Provider == signature.None && !door.accepted.AllowN(i.now(), 1) {
+		i.refuse(writer, request, &inbox, TooFast)
 
 		return
 	}
 
-	body, reason, status := i.read(writer, request)
-	defer i.release(int64(cap(body)))
-
-	if reason != "" {
-		i.refuse(writer, &inbox, reason, status)
-
-		return
-	}
-
-	i.keep(writer, request, &inbox, path, body)
-}
-
-func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *store.Inbox, path string, body []byte) {
-	now := i.now()
-	result := inbox.Scheme.Check(request.Header, body, now)
 	head := wire.Head(request.Context())
-
 	if head == nil {
 		i.log.Error("the head of a request was lost", "inbox", inbox.ID)
-		i.refuse(writer, inbox, Broken, http.StatusServiceUnavailable)
+		i.refuse(writer, request, &inbox, Broken)
 
 		return
 	}
 
-	uid, err := i.store.Add(&store.Arrival{
-		InboxID: inbox.ID, ReceivedAt: now, Sender: sender(request.RemoteAddr), Method: request.Method, Path: path,
-		Head: head, Body: body, Signature: result, Event: inbox.Scheme.Event(request.Header, body),
+	place, err := i.room.Enter(writer, inbox.ID, int64(len(head)))
+	if err != nil {
+		i.refuse(writer, request, &inbox, i.reasonOf(err, Broken))
+
+		return
+	}
+
+	defer place.Leave()
+
+	wire.Claim(request.Context())
+
+	body, err := i.read(writer, request, place)
+	if err != nil {
+		i.refuse(writer, request, &inbox, i.reasonOf(err, Incomplete))
+
+		return
+	}
+
+	i.keep(writer, request, &inbox, door, &store.Arrival{
+		InboxID: inbox.ID, ReceivedAt: i.now(), Sender: sender(request.RemoteAddr), Method: request.Method, Path: path, Head: head, Body: body,
 	})
+}
+
+// read takes the body. Without a valid length the sender announces nothing.
+func (i *Intake) read(writer http.ResponseWriter, request *http.Request, place *share.Body) ([]byte, error) {
+	if request.ContentLength > i.limits.Body {
+		return nil, &http.MaxBytesError{Limit: i.limits.Body}
+	}
+
+	return place.Read(http.MaxBytesReader(writer, request.Body, i.limits.Body), request.ContentLength, i.limits.Body) //nolint:wrapcheck // reasonOf looks into it
+}
+
+func (i *Intake) reasonOf(err error, otherwise string) string {
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		return TooLarge
+	}
+
+	if errors.Is(err, share.ErrBusy) {
+		return TooMany
+	}
+
+	if otherwise == Broken {
+		i.log.Error("a request is not read", "error", err)
+	}
+
+	return otherwise
+}
+
+// check looks at the signature. Few are checked at once for one inbox, so that junk does not take the whole processor.
+func (d *door) check(inbox *store.Inbox, request *http.Request, arrival *store.Arrival) {
+	d.checking <- struct{}{}
+
+	defer func() { <-d.checking }()
+
+	arrival.Signature = inbox.Scheme.Check(request.Header, arrival.Body, arrival.ReceivedAt)
+	if arrival.Signature == signature.Valid {
+		arrival.Event = inbox.Scheme.Event(request.Header, arrival.Body)
+	}
+}
+
+func (i *Intake) keep(writer http.ResponseWriter, request *http.Request, inbox *store.Inbox, door *door, arrival *store.Arrival) {
+	door.check(inbox, request, arrival)
+
+	switch arrival.Signature {
+	case signature.Unchecked:
+	case signature.Valid:
+		if !door.accepted.AllowN(i.now(), 1) {
+			i.refuse(writer, request, inbox, TooFast)
+
+			return
+		}
+	case signature.Missing, signature.Wrong, signature.Expired:
+		if !door.bad.AllowN(i.now(), 1) {
+			i.count(refusal{inbox.ID, Unsigned}, 1)
+			i.confirm(writer, inbox, arrival)
+
+			return
+		}
+	}
+
+	uid, err := i.store.Add(arrival)
 
 	switch {
 	case errors.Is(err, store.ErrUnsigned):
 		i.count(refusal{inbox.ID, Unsigned}, 1)
-		i.confirm(writer, inbox, result, body)
+		i.confirm(writer, inbox, arrival)
+	case errors.Is(err, store.ErrPart):
+		i.refuse(writer, request, inbox, Part)
 	case errors.Is(err, store.ErrFull):
-		i.refuse(writer, inbox, Full, http.StatusServiceUnavailable)
+		i.refuse(writer, request, inbox, Full)
 	case err != nil:
 		i.log.Error("a webhook is not stored", "inbox", inbox.ID, "error", err)
-		i.refuse(writer, inbox, Broken, http.StatusServiceUnavailable)
+		i.refuse(writer, request, inbox, Broken)
 	default:
 		writer.Header().Set("Hookhold-Id", uid)
-		i.confirm(writer, inbox, result, body)
+		i.confirm(writer, inbox, arrival)
 	}
 }
 
-func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result signature.Result, body []byte) {
-	switch result {
+func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, arrival *store.Arrival) {
+	switch arrival.Signature {
 	case signature.Valid, signature.Unchecked:
-		if challenge, found := inbox.Scheme.Challenge(body); found {
+		if challenge, found := inbox.Scheme.Challenge(arrival.Body); found {
 			answer(writer, http.StatusOK, challenge)
 
 			return
@@ -223,9 +296,22 @@ func (*Intake) confirm(writer http.ResponseWriter, inbox *store.Inbox, result si
 	}
 }
 
-func (i *Intake) refuse(writer http.ResponseWriter, inbox *store.Inbox, reason string, status int) {
+func (i *Intake) refuse(writer http.ResponseWriter, request *http.Request, inbox *store.Inbox, reason string) {
 	i.count(refusal{inbox.ID, reason}, 1)
 	hurry(writer)
+	wire.Unclaim(request.Context())
+
+	status := http.StatusServiceUnavailable
+
+	switch reason {
+	case TooLarge:
+		status = http.StatusRequestEntityTooLarge
+	case TooFast:
+		status = http.StatusTooManyRequests
+	case Incomplete:
+		status = http.StatusBadRequest
+	default:
+	}
 
 	if status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable {
 		writer.Header().Set("Retry-After", retryAfter)
@@ -251,87 +337,18 @@ func answer(writer http.ResponseWriter, status int, text string) {
 	}
 }
 
-func (i *Intake) allow(inbox int64) bool {
+func (i *Intake) door(inbox int64) *door {
 	i.mutex.Lock()
 	defer i.mutex.Unlock()
 
-	bucket, found := i.buckets[inbox]
-	if !found {
-		bucket = rate.NewLimiter(rate.Limit(i.limits.Rate), i.limits.Rate*burstOf)
-		i.buckets[inbox] = bucket
+	found, known := i.doors[inbox]
+	if !known {
+		limiter := func() *rate.Limiter { return rate.NewLimiter(rate.Limit(i.limits.Rate), i.limits.Rate*burstOf) }
+		found = &door{accepted: limiter(), bad: limiter(), checking: make(chan struct{}, checks)}
+		i.doors[inbox] = found
 	}
 
-	return bucket.AllowN(i.now(), 1)
-}
-
-// read takes the body into memory, a little more each time, so that a sender pays for the memory with bytes.
-func (i *Intake) read(writer http.ResponseWriter, request *http.Request) (body []byte, reason string, status int) {
-	if request.ContentLength > i.limits.Body {
-		return nil, TooLarge, http.StatusRequestEntityTooLarge
-	}
-
-	if err := http.NewResponseController(writer).SetReadDeadline(time.Now().Add(bodyTime)); err != nil {
-		i.log.Error("the time for a body has no limit", "error", err)
-
-		return nil, Broken, http.StatusServiceUnavailable
-	}
-
-	reader := http.MaxBytesReader(writer, request.Body, i.limits.Body)
-
-	for {
-		if len(body) == cap(body) {
-			larger, err := i.grow(body, request.ContentLength)
-			if err != nil {
-				return body, TooMany, http.StatusServiceUnavailable
-			}
-
-			body = larger
-		}
-
-		count, err := reader.Read(body[len(body):cap(body)])
-		body = body[:len(body)+count]
-
-		if errors.Is(err, io.EOF) {
-			return body, "", 0
-		}
-
-		if _, large := errors.AsType[*http.MaxBytesError](err); large {
-			return body, TooLarge, http.StatusRequestEntityTooLarge
-		}
-
-		if err != nil {
-			return body, Incomplete, http.StatusBadRequest
-		}
-	}
-}
-
-func (i *Intake) grow(body []byte, expected int64) ([]byte, error) {
-	size := max(int64(cap(body))*growth, firstBuffer)
-	if expected >= 0 {
-		size = min(size, expected+1)
-	}
-
-	size = max(min(size, i.limits.Body+1), int64(cap(body))+1)
-
-	i.mutex.Lock()
-	defer i.mutex.Unlock()
-
-	if i.held+size-int64(cap(body)) > i.limits.Memory {
-		return nil, errMemory
-	}
-
-	i.held += size - int64(cap(body))
-	larger := make([]byte, len(body), size)
-	copy(larger, body)
-
-	return larger, nil
-}
-
-func (i *Intake) release(size int64) {
-	i.mutex.Lock()
-	defer i.mutex.Unlock()
-
-	i.held -= size
+	return found
 }
 
 // split takes the key out of the request target and leaves the rest as it came.

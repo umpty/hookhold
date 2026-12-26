@@ -21,6 +21,11 @@ const (
 	unsignedCount = 1000
 	unsignedBytes = 64 << 20
 	unsignedShare = 20
+
+	// What came without a check may take a half for each inbox, and three quarters for all of them. The rest is for
+	// webhooks with a valid signature.
+	uncheckedShare = 2
+	strangerParts  = 4
 )
 
 // Arrival is a webhook that is about to be stored.
@@ -89,17 +94,15 @@ func (s *Store) collect(one arrival) []arrival {
 
 func (s *Store) storeBatch(batch []arrival) {
 	ctx := context.Background()
-
-	var size int64
-	for _, one := range batch {
-		size += int64(len(one.Head)) + int64(len(one.Body)) + rowBytes
-	}
-
 	results := make([]error, len(batch))
 
-	err := s.takeRoom(ctx, size)
+	err := s.measure(ctx)
 	if err == nil {
-		err = s.insert(ctx, batch, results)
+		left := s.space.left
+
+		if err = s.insert(ctx, batch, results); err != nil {
+			s.space.left = left
+		}
 	}
 
 	if err != nil && len(batch) > 1 {
@@ -124,10 +127,13 @@ func (s *Store) storeBatch(batch []arrival) {
 func (s *Store) insert(ctx context.Context, batch []arrival, results []error) error {
 	return s.transaction(ctx, func(transaction *sql.Tx) error {
 		for index, one := range batch {
-			err := s.insertOne(ctx, transaction, one)
+			err := s.admit(ctx, transaction, one)
+			if err == nil {
+				err = s.insertOne(ctx, transaction, one)
+			}
 
 			switch {
-			case errors.Is(err, ErrUnsigned), errors.Is(err, ErrNotFound):
+			case errors.Is(err, ErrUnsigned), errors.Is(err, ErrPart), errors.Is(err, ErrFull), errors.Is(err, ErrNotFound):
 				results[index] = err
 			case err != nil:
 				return err
@@ -138,15 +144,62 @@ func (s *Store) insert(ctx context.Context, batch []arrival, results []error) er
 	})
 }
 
-func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one arrival) error {
-	at := stamp(one.ReceivedAt)
-	signed := one.Signature == signature.Valid || one.Signature == signature.Unchecked
+// room is what a webhook takes in the file.
+func (a *Arrival) room() int64 {
+	return rowBytes + int64(len(a.Method)+len(a.Path)+len(a.Event)+len(a.Head)+len(a.Body))
+}
 
-	if !signed {
-		if err := s.mayKeepUnsigned(ctx, transaction, one); err != nil {
+// admit takes the room for a webhook, or says why there is none. What is refused takes nothing.
+func (s *Store) admit(ctx context.Context, transaction *sql.Tx, one arrival) error {
+	if one.room() > s.space.left {
+		return ErrFull
+	}
+
+	if one.Signature != signature.Valid {
+		if err := s.admitStranger(ctx, transaction, one); err != nil {
 			return err
 		}
 	}
+
+	s.space.left -= one.room()
+
+	return nil
+}
+
+// admitStranger limits what is held without a valid signature.
+func (s *Store) admitStranger(ctx context.Context, transaction *sql.Tx, one arrival) error {
+	var count, unsigned, unchecked, all int64
+
+	row := transaction.QueryRowContext(ctx, `SELECT
+		coalesce(sum(count) FILTER (WHERE inbox_id = ?1 AND signature <> 'unchecked'), 0),
+		coalesce(sum(size) FILTER (WHERE inbox_id = ?1 AND signature <> 'unchecked'), 0),
+		coalesce(sum(size) FILTER (WHERE inbox_id = ?1 AND signature = 'unchecked'), 0),
+		coalesce(sum(size), 0)
+		FROM holdings WHERE signature <> 'valid'`, one.InboxID)
+	if err := row.Scan(&count, &unsigned, &unchecked, &all); err != nil {
+		return wrap("count holdings", err)
+	}
+
+	size, total := one.room(), s.space.total
+
+	if one.Signature != signature.Unchecked {
+		if count >= unsignedCount || unsigned+size > min(unsignedBytes, total/unsignedShare) || all+size > total/strangerParts*(strangerParts-1) {
+			return ErrUnsigned
+		}
+
+		return nil
+	}
+
+	if unchecked+size > total/uncheckedShare || all+size > total/strangerParts*(strangerParts-1) {
+		return ErrPart
+	}
+
+	return nil
+}
+
+func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one arrival) error {
+	at := stamp(one.ReceivedAt)
+	signed := one.Signature == signature.Valid || one.Signature == signature.Unchecked
 
 	var (
 		id      int64
@@ -154,13 +207,13 @@ func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one arrival)
 	)
 
 	row := transaction.QueryRowContext(ctx, `INSERT INTO requests
-		(uid, inbox_id, received_at, sender, method, path, size, signature, event, repeats, tick)
+		(uid, inbox_id, received_at, sender, method, path, size, signature, event, repeats, tick, room)
 		SELECT ?1, id, ?3, ?4, ?5, ?6, ?7, ?8, ?9, (SELECT min(id) FROM requests
-			WHERE inbox_id = ?2 AND event = ?9 AND event <> '' AND signature = 'valid' AND ?8 = 'valid'), ?10
+			WHERE inbox_id = ?2 AND event = ?9 AND event <> '' AND signature = 'valid' AND ?8 = 'valid'), ?10, ?11
 		FROM inboxes WHERE id = ?2 AND deleted = 0
 		RETURNING id, repeats`,
 		one.uid, one.InboxID, at, one.Sender, one.Method, one.Path, len(one.Body), string(one.Signature), one.Event,
-		s.tick().Milliseconds())
+		s.tick().Milliseconds(), one.room())
 	if err := row.Scan(&id, &repeats); err != nil {
 		return wrap("store request", err)
 	}
@@ -183,28 +236,6 @@ func (s *Store) insertOne(ctx context.Context, transaction *sql.Tx, one arrival)
 		FROM targets WHERE inbox_id = ?4 AND deleted = 0 ORDER BY id`, id, repeats.Valid, at, one.InboxID, one.Event)
 
 	return wrap("queue", err)
-}
-
-// mayKeepUnsigned limits what an inbox holds with a bad signature.
-func (s *Store) mayKeepUnsigned(ctx context.Context, transaction *sql.Tx, one arrival) error {
-	var count, size int64
-
-	row := transaction.QueryRowContext(ctx, `SELECT count(*), coalesce(sum(size), 0) FROM requests
-		WHERE inbox_id = ? AND signature NOT IN ('valid', 'unchecked')`, one.InboxID)
-	if err := row.Scan(&count, &size); err != nil {
-		return wrap("count bad signatures", err)
-	}
-
-	limit := int64(unsignedBytes)
-	if s.options.MaxStorage > 0 {
-		limit = min(limit, s.options.MaxStorage/unsignedShare)
-	}
-
-	if count >= unsignedCount || size+int64(len(one.Body)) > limit {
-		return ErrUnsigned
-	}
-
-	return nil
 }
 
 func notNil(data []byte) []byte {

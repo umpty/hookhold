@@ -39,6 +39,7 @@ func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) 
 	}
 
 	s.Changed.Raise()
+	s.Queued.Raise()
 
 	return Cleaned{Undelivered: undelivered, More: true}, nil
 }
@@ -46,6 +47,8 @@ func (s *Store) Clean(ctx context.Context, keep time.Duration) (Cleaned, error) 
 // Delete removes every request that the filter finds up to a number, and tells how many.
 func (s *Store) Delete(ctx context.Context, filter *Filter, newest int64) (int, error) {
 	defer s.Changed.Raise()
+	// Whatever is under way with one of them must not hold others.
+	defer s.Queued.Raise()
 
 	for total := 0; ; {
 		ids, err := s.matching(ctx, filter, 0, newest, cleanCount)

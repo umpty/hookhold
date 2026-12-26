@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,6 +45,9 @@ const (
 
 // Tolerance is how far the time in a signature may be from the time of arrival.
 const Tolerance = 5 * time.Minute
+
+// maxSignatures is how many signatures in one header are looked at. A sender adds one for each key that it uses.
+const maxSignatures = 10
 
 const (
 	secretPrefix  = "whsec_"
@@ -209,50 +214,81 @@ func (s Scheme) checkStandard(header http.Header, body []byte, arrived time.Time
 		return Missing
 	}
 
-	content := append([]byte(identifier+"."+stamp+"."), body...)
+	signatures := strings.Fields(value)
 
 	return s.fresh(stamp, arrived, func() Result {
-		for part := range strings.FieldsSeq(value) {
-			version, encoded, _ := strings.Cut(part, ",")
-
-			signature, err := decode(encoded)
-			if err != nil {
-				continue
-			}
-
-			for _, secret := range s.Secrets {
-				if s.fitsStandard(version, secret, signature, content) {
-					return Valid
-				}
-			}
-		}
-
-		return Wrong
+		return s.fitsStandard(signatures[:min(len(signatures), maxSignatures)], []byte(identifier+"."+stamp+"."), body)
 	})
 }
 
-func (s Scheme) fitsStandard(version, secret string, signature, content []byte) bool {
-	key, public, err := standardKey(secret)
-	if err != nil || public != (version != "v1") || public && len(key) != ed25519.PublicKeySize {
-		return false
-	}
-
-	switch version {
-	case "v1":
-		return hmac.Equal(signature, digest(key, content))
-	case "v1a":
-		return ed25519.Verify(key, content, signature)
-	case "v2a":
-		if s.Endpoint == "" {
-			return false
+// fitsStandard goes over the body once for every secret, however many signatures a stranger wrote into the header.
+func (s Scheme) fitsStandard(signatures []string, start, body []byte) Result {
+	for _, secret := range s.Secrets {
+		key, public, err := standardKey(secret)
+		if err != nil || public && len(key) != ed25519.PublicKeySize {
+			continue
 		}
 
-		sum := sha256.Sum256(append([]byte(s.Endpoint+"."), content...))
+		fits := s.fitsPublic
+		if !public {
+			fits = fitsShared
+		}
 
-		return ed25519.Verify(key, sum[:], signature)
-	default:
-		return false
+		if fits(signatures, key, start, body) {
+			return Valid
+		}
 	}
+
+	return Wrong
+}
+
+func fitsShared(signatures []string, key, start, body []byte) bool {
+	want := digest(key, start, body)
+
+	for _, signature := range signatures {
+		if got, found := versioned(signature, "v1"); found && hmac.Equal(got, want) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func (s Scheme) fitsPublic(signatures []string, key, start, body []byte) bool {
+	content := sync.OnceValue(func() []byte { return slices.Concat(start, body) })
+
+	for _, signature := range signatures {
+		if got, found := versioned(signature, "v1a"); found && ed25519.Verify(key, content(), got) {
+			return true
+		}
+
+		got, found := versioned(signature, "v2a")
+		if !found || s.Endpoint == "" {
+			continue
+		}
+
+		sum := sha256.New()
+		for _, part := range [][]byte{[]byte(s.Endpoint + "."), start, body} {
+			sum.Write(part)
+		}
+
+		if ed25519.Verify(key, sum.Sum(nil), got) {
+			return true
+		}
+	}
+
+	return false
+}
+
+func versioned(signature, wanted string) ([]byte, bool) {
+	version, encoded, _ := strings.Cut(signature, ",")
+	if version != wanted {
+		return nil, false
+	}
+
+	content, err := decode(encoded)
+
+	return content, err == nil
 }
 
 // fresh reports Expired only for a signature that fits, because a forged one says nothing about the clock.

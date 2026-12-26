@@ -664,9 +664,7 @@ func TestTendsTheData(t *testing.T) {
 		t.Errorf("the backup on the standard output is another one: %d bytes, %v", len(whole), err)
 	}
 
-	if left, err := filepath.Glob(filepath.Join(data, "backup-*")); err != nil || len(left) > 0 {
-		t.Errorf("left behind: %v %v", left, err)
-	}
+	leavesNothingBehind(t, data)
 
 	if got := get(t, owner.client, running.pages+"/requests/"+uid); strings.Contains(got.body, "hello") {
 		t.Error("a session survived the new password")
@@ -678,6 +676,37 @@ func TestTendsTheData(t *testing.T) {
 	submit(t, owner.client, running.pages+"/login", url.Values{changing: {"another long phrase"}})
 	expect(t, "request", get(t, owner.client, running.pages+"/requests/"+uid).body, "hello")
 	running.stop(t)
+}
+
+// The reader of a backup goes away. The copy holds every secret, so it must not stay.
+func leavesNothingBehind(t *testing.T, data string) {
+	t.Helper()
+
+	reader, writer, err := os.Pipe()
+	check(t, err)
+	check(t, reader.Close())
+
+	defer shut(t, writer)
+
+	var stderr strings.Builder
+
+	command := exec.CommandContext(t.Context(), build(t), "backup", "-", dataFlag, data)
+	command.Stdout, command.Stderr = writer, &stderr
+
+	if code := exitCode(t, command.Run()); code != 1 {
+		t.Errorf("exit code = %d, want 1", code)
+	}
+
+	expect(t, "stderr", stderr.String(), "the backup is not complete")
+
+	files, err := os.ReadDir(data)
+	check(t, err)
+
+	for _, file := range files {
+		if !strings.HasPrefix(file.Name(), "hookhold.") {
+			t.Errorf("left behind: %s", file.Name())
+		}
+	}
 }
 
 // Without a directory the command would make a new database in the usual place, and the password of the server would stay.

@@ -43,6 +43,9 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 	confirmed := map[string]string{}
 	refused := 0
 
+	// Without a signature an inbox gets only a part of the disk, and would never fill it.
+	address := inbox(t, running, owner, "Signed")
+
 	// What cannot be written down must not make the server send the same webhook over and over.
 	var calls sync.Map
 
@@ -52,13 +55,12 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 		}
 	}))
 	t.Cleanup(app.Close)
-	submit(t, owner.client, running.pages+"/inboxes/1/targets", url.Values{nameKey: {"App"}, "url": {app.URL}, "internal": {"yes"}})
+	submit(t, owner.client, running.pages+"/inboxes/2/targets", url.Values{nameKey: {"App"}, "url": {app.URL}, "internal": {"yes"}})
 
 	for number := range 1000 {
 		body := strconv.Itoa(number) + strings.Repeat("x", piece)
 
-		got, err := call(t, http.DefaultClient, http.MethodPost, running.address+owner.path, "", body)
-		check(t, err)
+		got := deliver(t, address, signed(body), body)
 
 		switch got.status {
 		case http.StatusOK:
@@ -83,15 +85,20 @@ func TestSurvivesAFullDisk(t *testing.T) { //nolint:paralleltest // it measures 
 	calls.Clear()
 	running.kill(t)
 
+	before := running.address
 	running = serve(t, data, "--min-free", "0", "--rate", unbound)
 	intact(t, running, owner, confirmed)
 
 	check(t, os.Remove(filler)) //nolint:gosec // whoever runs the test chooses the path
 
-	uid, err := running.send(t, owner, "", "space again")
-	check(t, err)
+	const last = "space again"
 
-	confirmed[uid] = "space again"
+	got := deliver(t, running.address+strings.TrimPrefix(address, before), signed(last), last)
+	if got.status != http.StatusOK {
+		t.Fatalf("with space again: %d", got.status)
+	}
+
+	confirmed[got.uid] = last
 	intact(t, running, owner, confirmed)
 	running.stop(t)
 	t.Logf("%d confirmed, %d refused", len(confirmed), refused)

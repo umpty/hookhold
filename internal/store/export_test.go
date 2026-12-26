@@ -29,3 +29,14 @@ func (s *Store) Pragma(ctx context.Context, name string) (string, error) {
 
 	return value, err //nolint:wrapcheck // only for tests
 }
+
+// Held returns what the inboxes are said to hold, and what they really hold.
+func (s *Store) Held(ctx context.Context) (noted, real string, err error) {
+	err = s.read.QueryRowContext(ctx, `SELECT
+		(SELECT group_concat(inbox_id || signature || count || ' ' || size) FROM (SELECT * FROM holdings WHERE count > 0 ORDER BY 1, 2)),
+		(SELECT group_concat(inbox_id || signature || count || ' ' || size) FROM (SELECT r.inbox_id, r.signature, count(*) AS count,
+			sum(4096 + octet_length(method) + octet_length(path) + octet_length(event) + octet_length(head) + octet_length(body)) AS size
+			FROM requests r JOIN contents c ON c.request_id = r.id GROUP BY 1, 2 ORDER BY 1, 2))`).Scan(&noted, &real)
+
+	return noted, real, err //nolint:wrapcheck // only for tests
+}

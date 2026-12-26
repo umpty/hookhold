@@ -48,7 +48,7 @@ func run() int {
 	command := root()
 
 	found, err := command.ExecuteContextC(ctx)
-	if err == nil || closedPipe(err) {
+	if err == nil || closedPipe(err) && !errors.Is(err, errPartial) {
 		return 0
 	}
 

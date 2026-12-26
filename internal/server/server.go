@@ -20,6 +20,7 @@ import (
 	"github.com/umpty/hookhold/internal/forward"
 	"github.com/umpty/hookhold/internal/intake"
 	"github.com/umpty/hookhold/internal/link"
+	"github.com/umpty/hookhold/internal/share"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/web"
 	"github.com/umpty/hookhold/internal/wire"
@@ -35,10 +36,17 @@ const (
 	pageTime   = 10 * time.Second
 	restTime   = time.Second
 	pageBytes  = 64 << 10
-	pageShare  = 4
+	pageShare  = 8
 	codeLength = 12
+	pageMemory = 16 << 20
 	bodyMemory = 128 << 20
+	bodyTime   = 60 * time.Second
+	bodySpeed  = 32 << 10
 	bodyShare  = 4
+	graceTime  = time.Second
+	// inboxShare is the part of the places and of the memory for webhooks that one inbox gets.
+	inboxShare = 2
+	busy       = "too many visitors, try again later"
 )
 
 // Server is a running hookhold.
@@ -86,9 +94,7 @@ func (s *Server) run(ctx context.Context) error {
 		return err
 	}
 
-	s.intake = intake.New(s.store, intake.Limits{
-		Body: s.settings.MaxBody, Rate: s.settings.Rate, Memory: max(bodyMemory, bodyShare*s.settings.MaxBody),
-	}, s.log, s.now)
+	s.intake = intake.New(s.store, intake.Limits{Body: s.settings.MaxBody, Rate: s.settings.Rate, Share: s.bodies()}, s.log, s.now)
 
 	s.hub = link.NewHub(s.store, s.log, s.now)
 
@@ -103,6 +109,16 @@ func (s *Server) run(ctx context.Context) error {
 	s.greet(code, listeners)
 
 	return s.serve(ctx, s.servers(listeners))
+}
+
+// bodies says how much webhooks may take while they arrive. An inbox gets a half, which holds the largest body twice.
+func (s *Server) bodies() share.Limits {
+	places, memory := max(s.settings.Connections/inboxShare, inboxShare), max(bodyMemory, bodyShare*s.settings.MaxBody)
+
+	return share.Limits{
+		Places: places, Each: places / inboxShare, Memory: memory, EachMemory: memory / inboxShare,
+		Time: bodyTime, Start: pageTime, Speed: bodySpeed, Grace: graceTime,
+	}
 }
 
 type listening struct {
@@ -148,10 +164,10 @@ func withPort(address *url.URL, listener net.Listener) *url.URL {
 
 func (s *Server) servers(listeners []net.Listener) []listening {
 	if len(listeners) == 1 {
-		return []listening{s.server(listeners[0], s.route(s.web))}
+		return []listening{s.server(listeners[0], s.route(s.health(s.orderly(s.web.Knows, s.web))))}
 	}
 
-	return []listening{s.server(listeners[0], s.route(http.NotFoundHandler())), s.server(listeners[1], s.health(s.orderly(s.web)))}
+	return []listening{s.server(listeners[0], s.route(s.health(http.NotFoundHandler()))), s.server(listeners[1], s.health(s.orderly(s.web.Knows, s.web)))}
 }
 
 func (s *Server) server(listener net.Listener, handler http.Handler) listening {
@@ -170,38 +186,32 @@ func (s *Server) server(listener net.Listener, handler http.Handler) listening {
 	}
 }
 
-// orderly keeps strangers from holding what webhooks need. Everything but a webhook has to arrive as a whole within
-// seconds, and gets no more than a part of the connections.
-func (s *Server) orderly(next http.Handler) http.Handler {
-	places := make(chan struct{}, max(s.settings.Connections/pageShare, 1))
+// orderly keeps strangers from holding what others need. Whoever is known has places of his own, and what nobody knows
+// has to arrive in seconds and gives its place away when others wait.
+func (s *Server) orderly(knows func(*http.Request) bool, next http.Handler) http.Handler {
+	known, strangers := s.pageRoom(), s.pageRoom()
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		select {
-		case places <- struct{}{}:
-			defer func() { <-places }()
-		default:
-			turnAway(writer, http.StatusServiceUnavailable, "too many visitors, try again later")
+		room := strangers
 
-			return
+		if knows(request) {
+			room = known
+
+			wire.Claim(request.Context())
 		}
 
-		control := http.NewResponseController(writer)
-		body, err := io.ReadAll(http.MaxBytesReader(writer, request.Body, pageBytes))
-
-		if _, large := errors.AsType[*http.MaxBytesError](err); large {
-			turnAway(writer, http.StatusRequestEntityTooLarge, "too large")
-
-			return
-		}
-
-		// The connection stays open for long on some paths, so the limit ends with the body. Without all of the body
-		// it has to stay, because the HTTP server reads what is left.
-		if err == nil {
-			err = control.SetReadDeadline(time.Time{})
-		}
-
+		place, err := room.Enter(writer, 0, 0)
 		if err != nil {
-			turnAway(writer, http.StatusRequestTimeout, "the request did not arrive in time")
+			turnAway(writer, http.StatusServiceUnavailable, busy)
+
+			return
+		}
+
+		defer place.Leave()
+
+		body, err := place.Read(http.MaxBytesReader(writer, request.Body, pageBytes), request.ContentLength, pageBytes)
+		if err != nil {
+			s.turnAwayFor(writer, err)
 
 			return
 		}
@@ -211,6 +221,46 @@ func (s *Server) orderly(next http.Handler) http.Handler {
 		}
 
 		next.ServeHTTP(writer, request)
+	})
+}
+
+func (s *Server) pageRoom() *share.Room {
+	places := max(s.settings.Connections/pageShare, 1)
+
+	return share.New(share.Limits{
+		Places: places, Each: places, Memory: pageMemory, EachMemory: pageMemory, Time: pageTime, Start: pageTime, Grace: graceTime,
+	})
+}
+
+func (*Server) turnAwayFor(writer http.ResponseWriter, err error) {
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		turnAway(writer, http.StatusRequestEntityTooLarge, "too large")
+
+		return
+	}
+
+	if errors.Is(err, share.ErrBusy) {
+		turnAway(writer, http.StatusServiceUnavailable, busy)
+
+		return
+	}
+
+	turnAway(writer, http.StatusRequestTimeout, "the request did not arrive in time")
+}
+
+// programs answers a request with an unknown token at once, without a place and without reading what follows the head.
+func (s *Server) programs() http.Handler {
+	arriving := s.orderly(func(*http.Request) bool { return true }, s.hub)
+
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if !s.hub.Knows(request) {
+			hurry(writer)
+			s.hub.ServeHTTP(writer, request)
+
+			return
+		}
+
+		arriving.ServeHTTP(writer, request)
 	})
 }
 
@@ -246,9 +296,8 @@ func (s *Server) prompt(next http.Handler) http.Handler {
 }
 
 // route takes webhooks out before anything looks at the path, because a router would clean it up or redirect.
-func (s *Server) route(rest http.Handler) http.Handler {
-	others := s.health(s.orderly(rest))
-	programs := s.orderly(s.hub)
+func (s *Server) route(others http.Handler) http.Handler {
+	programs := s.programs()
 
 	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		switch {

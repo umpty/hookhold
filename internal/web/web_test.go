@@ -3,6 +3,7 @@ package web_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/umpty/hookhold/internal/assert"
+	"github.com/umpty/hookhold/internal/intake"
 	"github.com/umpty/hookhold/internal/signature"
 	"github.com/umpty/hookhold/internal/store"
 	"github.com/umpty/hookhold/internal/web"
@@ -236,6 +238,49 @@ func TestLimitsGuesses(t *testing.T) {
 	leads(t, site.do(t, request), "/")
 }
 
+func TestStrangersDoNotSpendTheTriesOfOthers(t *testing.T) {
+	t.Parallel()
+
+	site := signedIn(t)
+	guess := func(from string) int {
+		request := site.request(t, http.MethodPost, "/login", url.Values{passwordName: {"wrong"}})
+		request.Header.Set("X-Forwarded-For", from)
+
+		return site.do(t, request).status
+	}
+
+	limited := 0
+
+	for number := range 12 {
+		if guess(fmt.Sprintf("2001:db8:0:1::%x", number)) == http.StatusTooManyRequests {
+			limited++
+		}
+
+		site.post(t, "/login", passwordName, "wrong")
+	}
+
+	assert.Equal(t, "one network of addresses is one visitor", limited, 2)
+	assert.Equal(t, "another network", guess("2001:db8:0:2::1"), http.StatusUnprocessableEntity)
+	assert.Equal(t, "nonsense", guess("x"), http.StatusUnprocessableEntity)
+	leads(t, site.post(t, "/settings/password", "old", phrase, passwordName, "another long phrase"), "/settings")
+}
+
+func TestKnowsWhoIsSignedIn(t *testing.T) {
+	t.Parallel()
+
+	site := signedIn(t)
+	request := site.request(t, http.MethodGet, "/", nil)
+	assert.True(t, "a stranger", !site.web.Knows(request))
+
+	for _, cookie := range site.client.Jar.Cookies(request.URL) {
+		request.AddCookie(cookie)
+	}
+
+	assert.True(t, "the owner", site.web.Knows(request))
+	assert.OK(t, site.Close())
+	assert.True(t, "nobody without a database", !site.web.Knows(request))
+}
+
 func TestEverythingNeedsASession(t *testing.T) {
 	t.Parallel()
 
@@ -420,7 +465,8 @@ func TestManagesInboxes(t *testing.T) {
 	expect(signature.None)
 
 	assert.OK(t, site.Refuse(t.Context(), 1, "too large", 7))
-	contains(t, site.get(t, inboxes), http.StatusOK, `href="/inboxes/1#refused">7</a>`)
+	assert.OK(t, site.Refuse(t.Context(), 1, intake.Unsigned, 5))
+	contains(t, site.get(t, inboxes), http.StatusOK, `href="/inboxes/1#refused">7</a>`, `href="/inboxes/1#refused">5 not kept</a>`)
 	contains(t, site.get(t, firstInbox), http.StatusOK, "too large")
 	leads(t, site.post(t, "/inboxes/1/refused"), inboxes)
 	lacks(t, site.get(t, firstInbox), "too large")

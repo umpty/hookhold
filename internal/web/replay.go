@@ -2,10 +2,12 @@ package web
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 
+	"github.com/umpty/hookhold/internal/signature"
 	"github.com/umpty/hookhold/internal/store"
 )
 
@@ -68,6 +70,10 @@ func (w *Web) count(ctx context.Context, values url.Values) (*again, error) {
 	there, signed := chosen, chosen
 	there.TargetID, signed.TargetID, signed.Signed = target.ID, target.ID, true
 
+	if signed.Accepted, err = w.acceptedNow(ctx, target.InboxID, &there, newest); err != nil {
+		return nil, err
+	}
+
 	found, err := w.counts(ctx, newest, &chosen, &there, &signed)
 	if err != nil {
 		return nil, err
@@ -82,6 +88,39 @@ func (w *Web) count(ctx context.Context, values url.Values) (*again, error) {
 	return &again{
 		target: target, filter: signed, newest: newest, sent: found[2], elsewhere: found[0] - found[1], unsigned: found[1] - found[2],
 	}, nil
+}
+
+// acceptedNow finds requests that came with a bad signature and are good by the present settings. That is what a wrong
+// secret leaves behind once it is corrected, and it has to be told from what is forged.
+func (w *Web) acceptedNow(ctx context.Context, inboxID int64, filter *store.Filter, newest int64) ([]int64, error) {
+	inbox, err := w.store.Inbox(ctx, inboxID)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	bad, err := w.store.Unsigned(ctx, filter, newest)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the storage says what it was doing
+	}
+
+	var accepted []int64
+
+	for index := range bad {
+		content, err := w.store.Content(ctx, bad[index].ID)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
+
+		if err != nil {
+			return nil, err //nolint:wrapcheck // the storage says what it was doing
+		}
+
+		if now := checkAgain(&inbox, &bad[index], &content); now == signature.Valid {
+			accepted = append(accepted, bad[index].ID)
+		}
+	}
+
+	return accepted, nil
 }
 
 // showReplay asks before requests are sent again.

@@ -126,6 +126,16 @@ func (h *Hub) release(id int64) {
 	h.store.Queued.Raise()
 }
 
+// Knows tells whether a request brings the token of a target. It looks at nothing but the head.
+func (h *Hub) Knows(request *http.Request) bool {
+	_, err := h.store.TargetByToken(request.Context(), tokenOf(request))
+	if err != nil && !errors.Is(err, store.ErrNotFound) && request.Context().Err() == nil {
+		h.log.Error("a token is not looked up", "error", err)
+	}
+
+	return err == nil
+}
+
 // ServeHTTP answers a client. The token decides which target it is.
 func (h *Hub) ServeHTTP(writer http.ResponseWriter, request *http.Request) {
 	writer.Header().Set("Cache-Control", "no-store")
@@ -263,6 +273,10 @@ func (h *Hub) take(ctx context.Context, target *store.Target) (*store.Delivery, 
 		limit = 1
 	}
 
+	if err := h.forget(ctx, target.ID); err != nil {
+		return nil, time.Time{}, err
+	}
+
 	due, next, err := h.store.Due(ctx, target, atOnce+1)
 	if err != nil {
 		return nil, next, err //nolint:wrapcheck // the storage says what it was doing
@@ -288,6 +302,48 @@ func (h *Hub) take(ctx context.Context, target *store.Target) (*store.Delivery, 
 	}
 
 	return nil, next, nil
+}
+
+// forget ends the leases of webhooks that were deleted, because nobody will report about them.
+func (h *Hub) forget(ctx context.Context, target int64) error {
+	h.mutex.Lock()
+
+	var ids []int64
+
+	for id, lease := range h.leases {
+		if lease.target == target {
+			ids = append(ids, id)
+		}
+	}
+
+	h.mutex.Unlock()
+
+	for _, id := range ids {
+		found, err := h.store.Exists(ctx, id)
+		if err != nil {
+			return err //nolint:wrapcheck // the storage says what it was doing
+		}
+
+		if !found {
+			h.drop(id, target)
+		}
+	}
+
+	return nil
+}
+
+// drop ends a lease without a result, when it belongs to the target. It tells whether there was one.
+func (h *Hub) drop(id, target int64) bool {
+	h.mutex.Lock()
+	defer h.mutex.Unlock()
+
+	if h.leases[id].target != target {
+		return false
+	}
+
+	delete(h.leases, id)
+
+	return true
 }
 
 func (h *Hub) lease(id, target int64, limit int) bool {
@@ -363,6 +419,10 @@ func (h *Hub) result(writer http.ResponseWriter, request *http.Request, target *
 
 	switch {
 	case errors.Is(err, store.ErrNotFound), err == nil && delivery.TargetID != target.ID:
+		if h.drop(report.Delivery, target.ID) {
+			h.store.Queued.Raise()
+		}
+
 		http.Error(writer, "this webhook does not wait for a report", http.StatusGone)
 
 		return

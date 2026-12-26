@@ -2,15 +2,15 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"os"
-	"path/filepath"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -27,6 +27,7 @@ var (
 	errDifferent = errors.New("the two passwords are not the same")
 	errNoData    = errors.New("there is no data in this directory, name another one with --data or HOOKHOLD_DATA")
 	errTerminal  = errors.New("a backup is not text, send it to a file as in: hookhold backup - > hookhold.db")
+	errPartial   = errors.New("the backup is not complete")
 	errNotReady  = errors.New("the server is not ready")
 )
 
@@ -137,14 +138,13 @@ func backupCommand() *cobra.Command {
 		Example: "  hookhold backup /srv/backup/hookhold.db\n  hookhold backup - > hookhold.db",
 		Args:    usage(cobra.ExactArgs(1)),
 		RunE: func(command *cobra.Command, arguments []string) error {
-			directory, err := hasData(settingsOf(command, settings)("data"))
-			if err != nil {
+			if _, err := hasData(settingsOf(command, settings)("data")); err != nil {
 				return err
 			}
 
 			return withStore(command, settings, func(opened *store.Store) error {
 				if arguments[0] == "-" {
-					return streamBackup(command.Context(), opened, directory)
+					return streamBackup(command.Context(), opened)
 				}
 
 				return opened.Backup(command.Context(), arguments[0])
@@ -156,25 +156,16 @@ func backupCommand() *cobra.Command {
 	return command
 }
 
-// streamBackup makes the copy next to the data first, because the copy has to be complete before it is of use.
-func streamBackup(ctx context.Context, opened *store.Store, directory string) error {
+func streamBackup(ctx context.Context, opened *store.Store) error {
 	if term.IsTerminal(int(os.Stdout.Fd())) {
 		return usageError{errTerminal}
 	}
 
-	path := filepath.Join(directory, "backup-"+strings.ToLower(rand.Text())+".db")
-	if err := opened.Backup(ctx, path); err != nil {
-		return err //nolint:wrapcheck // it says what it was doing
-	}
+	// The program would end at once when the reader goes away, and leave a copy with every secret behind.
+	signal.Ignore(syscall.SIGPIPE)
 
-	file, err := os.Open(path) //nolint:gosec // the name was made here
-	if err == nil {
-		_, err = io.Copy(os.Stdout, file)
-		err = errors.Join(err, file.Close())
-	}
-
-	if err = errors.Join(err, os.Remove(path)); err != nil {
-		return fmt.Errorf("backup: %w", err)
+	if err := opened.StreamBackup(ctx, os.Stdout); err != nil {
+		return fmt.Errorf("%w: %w", errPartial, err)
 	}
 
 	return nil

@@ -34,8 +34,9 @@ type Filter struct {
 	Text string
 	// TargetID limits what waits or failed to one target, zero means any.
 	TargetID int64
-	// Signed leaves out what has a bad signature.
-	Signed bool
+	// Signed leaves out what has a bad signature, apart from the accepted ones.
+	Signed   bool
+	Accepted []int64
 	// UIDs limits to chosen requests, nil means any.
 	UIDs []string
 }
@@ -119,7 +120,12 @@ func (f *Filter) conditions() (conditions []string, arguments []any) {
 	}
 
 	if f.Signed {
-		add("r.signature IN ('valid', 'unchecked')")
+		values := make([]any, 0, len(f.Accepted))
+		for _, id := range f.Accepted {
+			values = append(values, id)
+		}
+
+		add("(r.signature IN ('valid', 'unchecked') OR r.id IN (NULL"+strings.Repeat(", ?", len(values))+"))", values...)
 	}
 
 	f.addShow(add)
@@ -243,6 +249,29 @@ func (s *Store) Content(ctx context.Context, id int64) (Content, error) {
 	err := s.read.QueryRowContext(ctx, "SELECT head, body FROM contents WHERE request_id = ?", id).Scan(&content.Head, &content.Body)
 
 	return content, wrap("content", err)
+}
+
+// Unsigned lists what the filter finds with a bad signature up to a number, as much as one inbox can hold.
+func (s *Store) Unsigned(ctx context.Context, filter *Filter, newest int64) ([]Request, error) {
+	query, arguments := filter.query("SELECT r.id, r.received_at, r.signature FROM requests r",
+		"r.signature NOT IN ('valid', 'unchecked')", "r.id <= ?")
+
+	rows, err := s.read.QueryContext(ctx, query+" ORDER BY r.id LIMIT ?", append(arguments, newest, unsignedCount)...)
+	if err != nil {
+		return nil, wrap("bad signatures", err)
+	}
+
+	return collectRows(rows, func(scan func(...any) error) (Request, error) {
+		var (
+			request  Request
+			received int64
+		)
+
+		err := scan(&request.ID, &received, &request.Signature)
+		request.ReceivedAt = fromStamp(received)
+
+		return request, wrap("bad signatures", err)
+	})
 }
 
 // Newest returns the number of the latest webhook, which fixes what a filter means while more arrive.

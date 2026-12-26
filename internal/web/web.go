@@ -71,7 +71,10 @@ type Web struct {
 	handler http.Handler
 	stop    chan struct{}
 
-	hashing sync.Mutex
+	// Strangers who guess wait for each other, and somebody who is signed in does not wait for them.
+	guessing sync.Mutex
+	changing sync.Mutex
+
 	mutex   sync.Mutex
 	senders map[string]*rate.Limiter
 }

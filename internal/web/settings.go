@@ -59,11 +59,11 @@ func (w *Web) changePassword(writer http.ResponseWriter, request *http.Request) 
 		return w.showStatus(writer, status, settingsPage, page{Title: "Settings", Section: settingsPage, Data: content})
 	}
 
-	if !w.mayTry(request) {
+	if !w.mayTry(w.secret(request)) {
 		return again(http.StatusTooManyRequests, "old", messageWait)
 	}
 
-	valid, err := w.signIn(request.Context(), request.PostFormValue("old"))
+	valid, err := w.signIn(request.Context(), &w.changing, request.PostFormValue("old"))
 	if err != nil {
 		return err
 	}
