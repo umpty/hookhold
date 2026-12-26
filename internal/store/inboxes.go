@@ -137,10 +137,10 @@ func (s *Store) Inboxes(ctx context.Context) ([]InboxState, error) {
 
 	rows, err := s.read.QueryContext(ctx, "SELECT "+inboxColumns+`,
 		coalesce((SELECT received_at FROM requests WHERE inbox_id = i.id ORDER BY id DESC LIMIT 1), 0),
-		(SELECT count(*) FROM deliveries d JOIN targets t ON t.id = d.target_id
-			WHERE d.state = 'waiting' AND t.deleted = 0 AND t.inbox_id = i.id),
-		(SELECT count(*) FROM deliveries d JOIN requests r ON r.id = d.request_id
-			WHERE d.state = 'failed' AND d.current = 1 AND r.inbox_id = i.id),
+		(SELECT coalesce(sum((SELECT count(*) FROM deliveries WHERE target_id = t.id AND state = 'waiting')), 0)
+			FROM targets t WHERE t.inbox_id = i.id),
+		(SELECT coalesce(sum((SELECT count(*) FROM deliveries WHERE target_id = t.id AND state = 'failed' AND current = 1)), 0)
+			FROM targets t WHERE t.inbox_id = i.id),
 		(SELECT count(*) FROM requests r WHERE r.signature NOT IN ('valid', 'unchecked') AND r.inbox_id = i.id)
 		FROM inboxes i WHERE deleted = 0 ORDER BY name COLLATE NOCASE, id`)
 	if err != nil {

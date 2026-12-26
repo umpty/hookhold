@@ -27,7 +27,7 @@ CREATE INDEX requests_inbox ON requests (inbox_id, id);
 CREATE INDEX requests_received ON requests (received_at);
 CREATE INDEX requests_event ON requests (inbox_id, event) WHERE event <> '' AND signature = 'valid';
 CREATE INDEX requests_repeats ON requests (repeats) WHERE repeats IS NOT NULL;
-CREATE INDEX requests_signature ON requests (id) WHERE signature NOT IN ('valid', 'unchecked');
+CREATE INDEX requests_signature ON requests (inbox_id, id) WHERE signature NOT IN ('valid', 'unchecked');
 
 CREATE TABLE contents (
   request_id INTEGER PRIMARY KEY REFERENCES requests (id) ON DELETE CASCADE,
@@ -70,7 +70,7 @@ CREATE TABLE deliveries (
 CREATE INDEX deliveries_request ON deliveries (request_id, target_id);
 CREATE INDEX deliveries_waiting ON deliveries (target_id, id) WHERE state = 'waiting';
 CREATE INDEX deliveries_due ON deliveries (target_id, next_at) WHERE state = 'waiting';
-CREATE INDEX deliveries_failed ON deliveries (request_id) WHERE state = 'failed' AND current = 1;
+CREATE INDEX deliveries_failed ON deliveries (target_id, request_id) WHERE state = 'failed' AND current = 1;
 CREATE INDEX deliveries_open ON deliveries (request_id) WHERE state = 'waiting';
 
 CREATE TABLE attempts (

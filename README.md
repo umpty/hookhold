@@ -156,6 +156,8 @@ To restore, stop the server, remove `hookhold.db`, `hookhold.db-wal` and `hookho
 
 In the container the command goes behind `docker compose exec hookhold /usr/local/bin/hookhold`.
 
+`hookhold help <command>` describes every option and the exit codes. `hookhold completion <shell>` prints a completion script.
+
 `/healthz` says that the server runs, `/readyz` that it can store webhooks.
 
 ## Development
