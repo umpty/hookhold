@@ -4,8 +4,6 @@
 
 Self hosted inbox that keeps every webhook exactly as it came, forwards it with retries and replays it later.
 
-Not released yet.
-
 ## Install and update
 
 As a container, with this `compose.yaml`:
