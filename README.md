@@ -102,7 +102,7 @@ hooks.example.com {
 }
 ```
 
-Caddy keeps 32 connections to hookhold open and makes a new one for everything beyond that. In a test with bursts of 1300 requests a second it ran out of local ports after some seconds and answered 502. With `keepalive_idle_conns_per_host` it did not. In another one, 1200 requests a second that never finished took 2 GB of memory from Caddy until it was killed, and `read_body` stopped that. It is also the time that a large webhook has to arrive, so give a slow sender more.
+Caddy keeps 32 connections to hookhold open and makes a new one for everything beyond that. Under bursts it can then run out of local ports and answer 502, which `keepalive_idle_conns_per_host` prevents. `read_body` keeps requests that never finish from taking all the memory of Caddy. It is also the time that a large webhook has to arrive, so give a slow sender more.
 
 For nginx, inside the `server` block:
 
@@ -160,7 +160,7 @@ An inbox can check the signatures of Stripe, GitHub, Shopify, Slack and [Standar
 
 ### What is kept, and what is refused
 
-A sender gets its 200 after the request is flushed to the disk. A test kills the server again and again while 12 senders are busy, and another one fills the disk: every request that got a 200 is there afterwards, byte for byte.
+A sender gets its 200 after the request is flushed to the disk. It is still there, byte for byte, after a crash or a full disk.
 
 - The head is kept as the bytes that came in, with the order and case of the headers. Behind a proxy that is what the proxy sent. Of a chunked body the content is kept, without the borders of the chunks and without trailers.
 - Too large is 413, too many per second is 429, no room is 503, a wrong signature is 401. Each inbox counts what it refused, with the reason.
